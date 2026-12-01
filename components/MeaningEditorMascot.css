@@ -1,49 +1,21 @@
 .meaning-editor-mascot {
-  position: relative;
-  display: grid;
-  flex: none;
-  inline-size: 7rem;
-  block-size: 7rem;
-  place-items: center;
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 0;
+  inset-inline-end: 1rem;
+  line-height: 0;
   pointer-events: none;
-  background: radial-gradient(ellipse closest-side, rgb(250 204 82 / 15%), transparent);
-}
-
-.meaning-editor-mascot__character {
-  inline-size: 100%;
-  block-size: 100%;
-  object-fit: contain;
-  animation: meaning-editor-ponder 580ms ease-out both;
-  transform-origin: 55% 85%;
+  filter: drop-shadow(0 3px 3px rgb(8 10 22 / 45%));
 }
 
 .meaning-editor-mascot__thought {
   position: absolute;
-  inset-block-start: 1rem;
-  inset-inline-start: .5rem;
-  inline-size: .4rem;
-  block-size: .4rem;
+  inset-block-start: 3.1rem;
+  inset-inline-start: .6rem;
+  inline-size: .32rem;
+  block-size: .32rem;
   border-radius: 50%;
   background: #f0cf79;
-  box-shadow: .5rem -.4rem 0 1px #f0cf79, 1.12rem -.65rem 0 2px #f0cf79;
+  box-shadow: -.45rem -.32rem 0 1px #f0cf79, -1rem -.75rem 0 2px #f0cf79;
   opacity: .85;
-  animation: meaning-editor-thought 500ms ease-out both;
-}
-
-@keyframes meaning-editor-ponder {
-  0% { transform: translateY(5px) rotate(3deg); }
-  42% { transform: translateY(-2px) rotate(-5deg); }
-  100% { transform: translateY(0) rotate(0); }
-}
-
-@keyframes meaning-editor-thought {
-  0%, 35% { opacity: 0; transform: translate(4px, 3px); }
-  100% { opacity: .85; transform: translate(0, 0); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .meaning-editor-mascot__character,
-  .meaning-editor-mascot__thought {
-    animation: none;
-  }
 }

@@ -659,3 +659,16 @@
   [data-puzzle-game] .puzzle-burst { transform: translateX(-50%); }
   [data-puzzle-game] .puzzle-score-pop { transform: translate(-50%, -50%); }
 }
+
+[data-puzzle-game] .puzzle-console-heading[data-has-companion="true"] {
+  position: relative;
+  min-height: 94px;
+  padding-right: 118px;
+}
+[data-puzzle-game] .puzzle-heading-companion {
+  position: absolute;
+  right: 3px;
+  bottom: -14px;
+  z-index: 1;
+  filter: drop-shadow(0 3px 4px #08081577);
+}

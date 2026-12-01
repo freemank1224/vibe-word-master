@@ -151,3 +151,27 @@
   .word-orbit .or-result .or-review{flex:1 1 auto;min-height:0;overflow:auto;align-content:flex-start;}
   .word-orbit .or-footer{grid-area:footer;padding:6px 20px;}
 }
+
+.or-gate-companion {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-78%, -45%);
+  filter: drop-shadow(0 4px 5px #14203566);
+}
+.word-orbit .or-result-heading {
+  position: relative;
+  display: grid;
+  align-content: center;
+  min-height: 106px;
+  padding-right: 100px;
+  text-align: left;
+}
+.or-result-companion {
+  position: absolute;
+  right: -8px;
+  top: -10px;
+}
+@media (max-width: 640px) {
+  .or-gate-companion { width: 84px; height: 84px; transform: translate(0, -85%); }
+}

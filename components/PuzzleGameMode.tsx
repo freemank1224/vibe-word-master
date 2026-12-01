@@ -1,3 +1,4 @@
+import { DailyCompanion } from './DailyCompanion';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { preloadWordAudio, playWordPronunciation, stopCurrentAudio } from '../services/pronunciationService';
 import { playPuzzleFeedback, stopPuzzleFeedbackAudio, unlockPuzzleFeedbackAudio, type PuzzleFeedbackKind } from '../utils/puzzleFeedback';
@@ -31,6 +32,7 @@ const loadImage = (url: string | null) => new Promise<boolean>((resolve) => {
 const PuzzleGameMode: React.FC<PuzzleGameModeProps> = ({ allWords, sessions, onComplete, onCancel }) => {
   const { language, isZh } = useLanguage();
   const t = (en: string, zh: string) => isZh ? zh : en;
+  const [companionDay, setCompanionDay] = useState(() => new Date().getDay());
   const [phase, setPhase] = useState<PuzzleGamePhase>('INTRO');
   const [cards, setCards] = useState<PuzzlePracticeCard[]>([]);
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
@@ -132,6 +134,7 @@ const PuzzleGameMode: React.FC<PuzzleGameModeProps> = ({ allWords, sessions, onC
   };
 
   const prepareGame = async (practiceWords?: WordEntry[], reuseSelection = false) => {
+    setCompanionDay(new Date().getDay());
     if (!practiceWords && !reuseSelection && candidateCount < 9) return;
     const generation = ++generationRef.current;
     changePhase('PREPARING'); setPreparationError(null); setResult(null); setSaveStatus('idle');
@@ -303,6 +306,9 @@ const PuzzleGameMode: React.FC<PuzzleGameModeProps> = ({ allWords, sessions, onC
   }) : [];
   const targets: number[] = [...new Set(nearLines.map((line) => line.target))];
   const icon = (name: string) => <span aria-hidden="true" className="puzzle-icon">{name}</span>;
+  const companionPose = phase === 'INTRO' || phase === 'READY' ? 'welcome'
+    : phase === 'PREPARING' ? 'wait'
+    : phase === 'RESULT' ? (cards.some(card => card.isSolved) ? 'celebrate' : 'read') : null;
   const phaseTitle = phase === 'INTRO' ? t('Listen. Spell. Connect.', '听见，拼出，连成线。')
     : phase === 'PREPARING' ? t('Getting ready', '准备这一盘')
     : phase === 'READY' || phase === 'COUNTDOWN' ? t('Ready to play', '准备出发')
@@ -369,7 +375,11 @@ const PuzzleGameMode: React.FC<PuzzleGameModeProps> = ({ allWords, sessions, onC
           {impact && (impact.kind === 'line' || impact.kind === 'complete') && <div className="puzzle-burst" key={impact.sequence} aria-hidden="true"><small>{impact.kind === 'complete' ? t('ALL CLEAR', '全盘点亮') : t('LINE UP', '连线完成')}</small><strong>+{impact.points}</strong><span>{impact.kind === 'complete' ? t('All nine tiles lit!', '九格全亮！') : t(`${impact.newLines.length} line${impact.newLines.length === 1 ? '' : 's'} completed`, `点亮 ${impact.newLines.length} 条连线`)}</span></div>}
         </section>
         <aside className="puzzle-console" aria-label={t('Answer controls', '作答控制台')}>
-          <div className="puzzle-console-heading"><small>{phase === 'RESULT' ? t('ROUND COMPLETE', '本局完成') : t('LISTEN · SPELL · CONNECT', '听音 · 拼写 · 连线')}</small><h3>{phaseTitle}</h3></div>
+          <div className="puzzle-console-heading" data-has-companion={Boolean(companionPose)}>
+            {companionPose && <DailyCompanion className="puzzle-heading-companion" day={companionDay} pose={companionPose} size={112} />}
+            <small>{phase === 'RESULT' ? t('ROUND COMPLETE', '本局完成') : t('LISTEN · SPELL · CONNECT', '听音 · 拼写 · 连线')}</small>
+            <h3>{phaseTitle}</h3>
+          </div>
           <div className="puzzle-console-body">
             {phase === 'INTRO' && <>
               <div className="puzzle-intro-copy"><h3>{t('Nine words.', '九个词。')}<br />{t('Eight lines. 90 seconds.', '八条线。90 秒。')}</h3><p>{t('Choose a tile, listen, and spell to reveal its picture. Build a row, column, or diagonal.', '选一格听发音，拼对就揭开记忆图。自由选择路线，点亮横、竖或对角线。')}</p></div>

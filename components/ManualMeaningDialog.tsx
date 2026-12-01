@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { normalizeChineseMeaning } from '../utils/chineseMeaning';
+import { companionSoundEnabled, playCompanionSound, setCompanionSoundEnabled, subscribeCompanionSound } from '../utils/companionSound';
 import {
   getManualMeaningIssue,
   MANUAL_PARTS_OF_SPEECH,
@@ -13,14 +14,17 @@ interface ManualMeaningDialogProps {
   initialDrafts: ManualMeaningDraft[];
   onConfirm: (drafts: ManualMeaningDraft[]) => void;
   onCancel?: () => void;
+  continuesWithPronunciation?: boolean;
 }
 
 const fieldClass = 'mt-1.5 w-full rounded-xl border border-white/20 bg-[#24253d] px-4 py-2.5 font-body text-base text-white shadow-sm focus:border-cyan-300 focus:outline-none focus:ring-2 focus:ring-cyan-300/25';
 const secondaryButton = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl px-3 text-sm font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300 disabled:cursor-not-allowed disabled:opacity-40';
 
-export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel }: ManualMeaningDialogProps) {
+export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel, continuesWithPronunciation }: ManualMeaningDialogProps) {
   const { isZh } = useLanguage();
   const tr = (en: string, zh: string) => isZh ? zh : en;
+  const soundEnabled = useSyncExternalStore(subscribeCompanionSound, companionSoundEnabled, companionSoundEnabled);
+  const [day] = useState(() => new Date().getDay());
   const [drafts, setDrafts] = useState(initialDrafts);
   const [page, setPage] = useState(0);
   const [showIssue, setShowIssue] = useState(false);
@@ -31,13 +35,22 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel }
   const imeEnter = useRef(false);
   const draft = drafts[page];
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
+    const opener = document.activeElement;
     dialog.showModal();
     (posRef.current?.value ? meaningRef.current : posRef.current)?.focus();
-    return () => dialog.close();
-  }, []);
+    let open = true;
+    queueMicrotask(() => { if (open && dialog.open) playCompanionSound('peek', day); });
+    return () => {
+      open = false;
+      dialog.close();
+      if (document.activeElement === document.body && opener instanceof HTMLElement && opener.isConnected) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [day]);
 
   const issue = getManualMeaningIssue(drafts, initialDrafts);
   const pageIssue = showIssue && issue?.index === page ? issue : null;
@@ -49,10 +62,11 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel }
     normalizeChineseMeaning(initial.meaningZh) === currentMeaning
   );
 
-  const navigate = (index: number, field?: 'partOfSpeech' | 'meaningZh') => {
+  const navigate = (index: number, field?: 'partOfSpeech' | 'meaningZh', sound: 'page' | 'sparkle' | null = 'page') => {
     setPage(index);
     setShowIssue(false);
     (field === 'partOfSpeech' || (!field && !drafts[index]?.partOfSpeech) ? posRef.current : meaningRef.current)?.focus();
+    if (sound) playCompanionSound(sound, day);
   };
 
   const updateDraft = (patch: Partial<ManualMeaningDraft>) => {
@@ -73,18 +87,24 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel }
 
   const makePrimary = () => {
     setDrafts(previous => [previous[page], ...previous.filter((_, index) => index !== page)]);
-    navigate(0, draft.partOfSpeech ? 'meaningZh' : 'partOfSpeech');
+    navigate(0, draft.partOfSpeech ? 'meaningZh' : 'partOfSpeech', 'sparkle');
   };
 
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (composing.current || imeEnter.current) return;
     if (issue) {
-      navigate(issue.index, issue.field);
+      navigate(issue.index, issue.field, null);
       setShowIssue(true);
       return;
     }
     onConfirm(drafts);
+    if (!continuesWithPronunciation) playCompanionSound('happy', day);
+  };
+
+  const hearMonster = () => {
+    if (!soundEnabled) setCompanionSoundEnabled(true);
+    playCompanionSound('peek', day);
   };
 
   const errorText = pageIssue?.kind === 'duplicate'
@@ -99,17 +119,30 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel }
       aria-labelledby="manual-meaning-title manual-meaning-word"
       onCancel={event => { event.preventDefault(); if (!composing.current) onCancel?.(); }}
       onKeyDown={event => event.stopPropagation()}
-      className="fixed inset-0 !m-auto max-h-[calc(100dvh-2rem)] w-[min(42rem,calc(100%-2rem))] overflow-y-auto rounded-[28px] border border-[#68618c] bg-[#191a30] p-0 text-text-light shadow-[0_22px_100px_#070714aa] [color-scheme:dark] backdrop:bg-[#080a16]/80 backdrop:backdrop-blur-sm"
+      className="fixed inset-0 !m-auto max-h-[calc(100dvh-2rem)] w-[min(42rem,calc(100%-2rem))] overflow-visible border-0 bg-transparent p-0 pt-[var(--mascot-peek)] text-text-light [--mascot-peek:4.5rem] [color-scheme:dark] backdrop:bg-[#080a16]/80 backdrop:backdrop-blur-sm"
     >
-      <form onSubmit={submit} noValidate>
-        <header className="grid min-h-32 grid-cols-[minmax(0,1fr)_7rem] items-center gap-3 border-b border-white/10 bg-[#22223d] px-6 py-3 sm:px-8">
-          <div>
+      <MeaningEditorMascot page={page} day={day} />
+      <form onSubmit={submit} noValidate className="max-h-[calc(100dvh-2rem-var(--mascot-peek))] overflow-y-auto rounded-[28px] border border-[#68618c] bg-[#191a30] shadow-[0_22px_100px_#070714aa]">
+        <header className="flex min-h-24 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-white/10 bg-[#22223d] py-4 pl-6 pr-40 sm:pl-8">
+          <div className="min-w-0">
             <h2 id="manual-meaning-title" className="font-body text-sm font-semibold text-amber-200">
               {onCancel ? tr('Edit Chinese meanings', '编辑中文释义') : tr('Add Chinese meanings', '填写中文释义')}
             </h2>
             <p id="manual-meaning-word" lang="en" className="mt-0.5 break-words font-serif text-3xl font-bold text-white sm:text-4xl">{word}</p>
           </div>
-          <div className="grid size-28 place-items-center"><MeaningEditorMascot /></div>
+          <div className="flex items-center gap-2 text-xs">
+            <button type="button" onClick={hearMonster}
+              className="inline-flex min-h-9 items-center gap-1 rounded-full border border-amber-200/35 px-2.5 font-semibold text-amber-200 hover:bg-amber-200/10 focus-visible:outline focus-visible:outline-cyan-300">
+              <span aria-hidden="true" className="material-symbols-outlined text-base">play_arrow</span>
+              {soundEnabled ? tr('Hear the monster', '听听叫声') : tr('Unmute & listen', '开启并试听')}
+            </button>
+            <button type="button" role="switch" aria-checked={soundEnabled} aria-label={tr('Monster sounds', '怪兽音效')}
+              onClick={() => { if (soundEnabled) setCompanionSoundEnabled(false); else hearMonster(); }}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-full px-2 text-slate-200 hover:bg-white/10 focus-visible:outline focus-visible:outline-cyan-300">
+              <span aria-hidden="true" className={`flex h-3.5 w-6 items-center rounded-full p-0.5 ${soundEnabled ? 'justify-end bg-teal-300' : 'justify-start bg-slate-500'}`}><span className="size-2.5 rounded-full bg-[#24253d]" /></span>
+              {soundEnabled ? tr('Sound on', '音效开') : tr('Sound off', '音效关')}
+            </button>
+          </div>
         </header>
 
         <div className="px-6 pb-5 pt-4 sm:px-8">

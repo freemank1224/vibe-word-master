@@ -1,4 +1,5 @@
-import React, { useMemo } from 'react';
+import { DailyCompanion } from './DailyCompanion';
+import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import { HoverTranslationText } from './HoverTranslationText';
 import { WordEntry } from '../types';
 import { getPuzzleCandidateWords } from '../services/puzzleGame';
@@ -35,6 +36,18 @@ export const GameModePickerModal: React.FC<GameModePickerModalProps> = ({
   onSelectPuzzle,
   onClose,
 }) => {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const trigger = document.activeElement;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, []);
+
   const surfReadyCount = useMemo(() => new Set(visibleWords.map(toSurfReviewWord).filter(Boolean).map(word => word!.answer)).size, [visibleWords]);
   const puzzleReadyCount = useMemo(
     () => getPuzzleCandidateWords(visibleWords).length,
@@ -68,11 +81,15 @@ export const GameModePickerModal: React.FC<GameModePickerModalProps> = ({
   ];
 
   return (
-    <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[100] flex items-center justify-center p-6 animate-in fade-in duration-300">
-      <div className="bg-light-charcoal border border-mid-charcoal rounded-3xl p-8 max-w-md w-full shadow-2xl scale-in-center max-h-[90vh] overflow-y-auto custom-scrollbar">
-        <h3 className="text-3xl font-headline text-white mb-2 tracking-tight">
-          <HoverTranslationText text="GAME MODE" translation="游戏模式" />
-        </h3>
+    <dialog ref={dialogRef} aria-labelledby="game-mode-title" onCancel={event => { event.preventDefault(); onClose(); }}
+      className="m-auto w-full max-w-md overflow-visible border-0 bg-transparent p-0 pt-14 text-white backdrop:bg-black/80 backdrop:backdrop-blur-sm">
+      <DailyCompanion pose="welcome" size={136} className="absolute right-4 top-0 z-10 drop-shadow-lg" />
+      <div className="bg-light-charcoal border border-mid-charcoal rounded-3xl p-8 max-w-md w-full shadow-2xl scale-in-center max-h-[calc(100dvh-5rem)] overflow-y-auto custom-scrollbar">
+        <div className="mb-2 flex min-h-14 items-center pr-28">
+          <h3 id="game-mode-title" className="text-3xl font-headline text-white tracking-tight">
+            <HoverTranslationText text="GAME MODE" translation="游戏模式" />
+          </h3>
+        </div>
         <p className="text-text-dark font-body mb-8">
           <HoverTranslationText
             text="Review due words through play. Check entry costs and rewards before starting."
@@ -118,6 +135,6 @@ export const GameModePickerModal: React.FC<GameModePickerModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 };

@@ -1,3 +1,5 @@
+import './TestModeV2.css';
+import { DailyCompanion } from './DailyCompanion';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { WordEntry, InputSession, CompletedTestSummary } from '../types';
 import { updateWordStatusV2 } from '../services/dataService';
@@ -198,7 +200,8 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
 }) => {
     const t = useT();
     const { isZh } = useLanguage();
-    const [phase, setPhase] = useState<TestPhase>('TESTING');
+  const [companionDay, setCompanionDay] = useState(() => new Date().getDay());
+  const [phase, setPhase] = useState<TestPhase>('TESTING');
   const [coverage, setCoverage] = useState(100);
   const [tempCoverage, setTempCoverage] = useState(100);
   const [isSelectionConfirmed, setIsSelectionConfirmed] = useState(false);
@@ -1222,23 +1225,13 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
       // CRITICAL: Clamp accuracy to valid range [0, 100] to prevent >100% display
       const accuracy = queue.length > 0 ? Math.max(0, Math.min(100, Math.round((correctCount / queue.length) * 100))) : 0;
       
-      const getEmoji = (acc: number) => {
-          if (acc === 100) return '🏆';
-          if (acc >= 80) return '🔥';
-          if (acc >= 60) return '⭐';
-          if (acc >= 40) return '💪';
-          return '📚';
-      };
-
       return (
         <div className="fixed top-16 inset-x-0 bottom-0 bg-[#0a0a0a] overflow-y-auto p-8 z-50 text-white animate-in fade-in duration-700">
                 {completionSaveError && <p role="alert" className="mb-4 text-red-300"><HoverTranslationText text="Results have not been saved. Keep this page open and retry completing the session." translation="结果尚未保存，请保留页面并点击完成重试。" /></p>}
           {isSyncing && <SyncOverlay showForceExit={showForceExit} onForceExit={onCancel} />}
           <Confetti showParticles={true} variant={accuracy >= 80 ? 'purple' : 'blue'} />
           <div className="mx-auto flex w-full max-w-5xl flex-col items-center py-8">
-              <div className="text-8xl mb-6 animate-bounce">
-                  {getEmoji(accuracy)}
-              </div>
+              <DailyCompanion className="mb-6" day={companionDay} pose={correctCount ? 'celebrate' : 'read'} size={104} />
 
               <h2 className="text-4xl font-headline mb-4 tracking-tighter uppercase">{t.testComplete}</h2>
               <div className={`text-7xl font-black mb-3 ${accuracy >= 80 ? 'text-electric-green' : accuracy >= 60 ? 'text-electric-blue' : 'text-orange-500'}`}>
@@ -1311,12 +1304,8 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
         <div className="fixed top-16 inset-x-0 bottom-0 bg-[#0a0a0a] flex flex-col items-center justify-center p-8 z-50 text-white">
             {isSyncing && <SyncOverlay showForceExit={showForceExit} onForceExit={onCancel} />}
             <div className="max-w-md w-full text-center">
-                <div className="w-36 h-36 bg-white/5 rounded-full flex items-center justify-center mx-auto mb-8 border border-white/10 overflow-hidden group">
-                    <img 
-                      src={`/monsterImages/M${new Date().getDay()}.webp`} 
-                      alt="Monster" 
-                      className="w-32 h-32 object-contain transition-transform duration-500 group-hover:scale-110"
-                    />
+                <div className="w-36 h-36 bg-white/5 rounded-full flex items-center justify-center mx-auto mb-8 border border-white/10">
+                    <DailyCompanion day={companionDay} pose={isSelectionConfirmed && !isResourcesLoaded ? 'wait' : 'welcome'} size={152} />
                 </div>
                 <h2 className="text-4xl font-headline mb-4 tracking-tight uppercase"><HoverTranslationText text="Ready to Vibe?" translation="准备开始了吗？" /></h2>
                 <p className="text-gray-400 mb-2 font-body leading-relaxed">
@@ -1457,6 +1446,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                                 setIsSelectionConfirmed(true);
                             } else {
                                 const now = Date.now();
+                                setCompanionDay(new Date(now).getDay());
                                 setIsStarted(true);
                                 roundIdRef.current = crypto.randomUUID();
                                 completedAtRef.current = null;
@@ -1857,52 +1847,61 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
 
       {/* Scrollable Content Area */}
       <div className="flex-1 overflow-y-auto no-scrollbar pb-20">
-        <div className="flex flex-col items-center justify-center p-4 min-h-[500px]">
+        <div className="test-answer-stage flex flex-col items-center justify-center p-4 min-h-[500px]">
             {/* The Main Card */}
-            <div className="relative w-full max-w-2xl aspect-video bg-[#111] rounded-[2rem] overflow-hidden shadow-2xl border border-white/5 mb-8 group ring-1 ring-white/10">
-                {currentWord.image_url ? (
-                    <img 
-                      src={currentWord.image_url} 
-                      alt="Hint"
-                      className={`w-full h-full object-cover transition-all duration-700 ${hintLevel < 2 ? 'blur-3xl saturate-0 scale-110' : 'blur-0'}`}
-                    />
-                ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center text-gray-700 bg-[#0d0d0d]">
-                        <svg className="w-12 h-12 mb-2 opacity-20" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
-                        <span className="text-[10px] font-mono uppercase tracking-[0.2em]"><HoverTranslationText text="Visual Hint Pending" translation="图片提示待加载" /></span>
-                    </div>
-                )}
-                
-                <div className="absolute inset-0 bg-gradient-to-t from-black via-transparent to-transparent opacity-80" />
+            <div className="test-question-card relative w-full max-w-2xl aspect-video bg-[#111] rounded-[2rem] shadow-2xl border border-white/5 mb-8 group ring-1 ring-white/10">
+                <div className="absolute inset-0 overflow-hidden rounded-[inherit]">
+                    {currentWord.image_url ? (
+                        <img
+                          src={currentWord.image_url}
+                          alt="Hint"
+                          className={`w-full h-full object-cover transition-all duration-700 ${hintLevel < 2 ? 'blur-3xl saturate-0 scale-110' : 'blur-0'}`}
+                        />
+                    ) : (
+                        <div className="w-full h-full flex flex-col items-center justify-center text-gray-700 bg-[#0d0d0d]">
+                            <svg className="w-12 h-12 mb-2 opacity-20" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+                            <span className="text-[10px] font-mono uppercase tracking-[0.2em]"><HoverTranslationText text="Visual Hint Pending" translation="图片提示待加载" /></span>
+                        </div>
+                    )}
 
-                <div className="absolute inset-x-0 bottom-0 p-8 text-center">
-                    {isRevealed && (
-                        <div className="animate-in slide-in-from-bottom-2 duration-300">
-                            <span className={`text-4xl font-black tracking-[0.2em] uppercase block mb-2 ${feedback === 'CORRECT' ? 'text-electric-green' : 'text-red-500'}`}>
-                                {currentWord.text}
-                            </span>
-                            <div className="inline-block px-3 py-1 bg-white/10 backdrop-blur-md rounded-lg text-gray-400 font-mono text-xs border border-white/5">
-                              {meaningWord.phonetic || "/ ... /"}
+                    <div className="absolute inset-0 bg-gradient-to-t from-black via-transparent to-transparent opacity-80" />
+
+                    <div className="absolute inset-x-0 bottom-0 p-8 text-center">
+                        {isRevealed && (
+                            <div className="animate-in slide-in-from-bottom-2 duration-300">
+                                <span className={`text-4xl font-black tracking-[0.2em] uppercase block mb-2 ${feedback === 'CORRECT' ? 'text-electric-green' : 'text-red-500'}`}>
+                                    {currentWord.text}
+                                </span>
+                                <div className="inline-block px-3 py-1 bg-white/10 backdrop-blur-md rounded-lg text-gray-400 font-mono text-xs border border-white/5">
+                                  {meaningWord.phonetic || "/ ... /"}
+                                </div>
                             </div>
-                        </div>
-                    )}
-                    {hintLevel >= 2 && !isRevealed && (
-                        <div className="animate-in fade-in duration-500">
-                            <p className="text-xl text-gray-300 font-light italic leading-relaxed max-w-lg mx-auto">
-                              "{currentChineseMeaning}"
-                            </p>
-                        </div>
-                    )}
+                        )}
+                        {hintLevel >= 2 && !isRevealed && (
+                            <div className="animate-in fade-in duration-500">
+                                <p className="text-xl text-gray-300 font-light italic leading-relaxed max-w-lg mx-auto">
+                                  "{currentChineseMeaning}"
+                                </p>
+                            </div>
+                        )}
+                    </div>
+
+                    <button
+                      onClick={() => playAudio(currentWord)}
+                      className={`absolute top-6 right-6 p-4 bg-blue-500 text-black rounded-2xl hover:bg-blue-400 transition-all shadow-xl flex items-center gap-2 group/play ${isPlayingAudio ? 'animate-pulse scale-95' : ''}`}
+                      title={isZh ? '重播发音' : 'Replay audio'}
+                    >
+                        <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clipRule="evenodd" /></svg>
+                        <span className="font-headline text-xs tracking-widest hidden group-hover/play:inline"><HoverTranslationText text="REPLAY" translation="重播" /></span>
+                    </button>
                 </div>
 
-                <button 
-                  onClick={() => playAudio(currentWord)}
-                  className={`absolute top-6 right-6 p-4 bg-blue-500 text-black rounded-2xl hover:bg-blue-400 transition-all shadow-xl flex items-center gap-2 group/play ${isPlayingAudio ? 'animate-pulse scale-95' : ''}`}
-                  title={isZh ? '重播发音' : 'Replay audio'}
-                >
-                    <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clipRule="evenodd" /></svg>
-                    <span className="font-headline text-xs tracking-widest hidden group-hover/play:inline"><HoverTranslationText text="REPLAY" translation="重播" /></span>
-                </button>
+                {(feedback !== 'NONE' || isRevealed || hintLevel > 0 || showChineseHint) && (
+                    <DailyCompanion className="test-question-companion" day={companionDay} size={136}
+                      pose={feedback === 'CORRECT' ? 'celebrate' : feedback === 'WRONG' || isRevealed ? 'wait' : 'read'}
+                      gesture={feedback === 'CORRECT' ? 'nod' : undefined}
+                      cue={`${currentWord.id}-${hintLevel}-${showChineseHint}`} />
+                )}
             </div>
 
             {/* Action Zone */}

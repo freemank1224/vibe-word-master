@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { DailyCompanion } from './DailyCompanion';
 import { useLanguage } from '../contexts/LanguageContext';
 import './DailyReviewReminder.css';
 
@@ -53,7 +54,10 @@ export function DailyReviewReminder({ count, anchorRef, onClose, onStart }: {
       }
     };
     document.addEventListener('keydown', keydown);
-    return () => { document.removeEventListener('keydown', keydown); if (previous?.isConnected) previous.focus(); };
+    return () => {
+      document.removeEventListener('keydown', keydown);
+      if (previous?.isConnected && document.activeElement === document.body) previous.focus();
+    };
   }, []);
 
   useEffect(() => {
@@ -69,6 +73,7 @@ export function DailyReviewReminder({ count, anchorRef, onClose, onStart }: {
   return <>
     <div className={`review-reminder-backdrop ${flight ? 'is-leaving' : ''}`} onClick={() => dismiss()}>
       <div ref={dialogRef} className="review-reminder" role="dialog" aria-modal="true" aria-labelledby="review-reminder-title" aria-describedby="review-reminder-description" data-testid="daily-review-reminder" onClick={event => event.stopPropagation()}>
+        <DailyCompanion className="review-reminder-companion" pose="calendar" size={148} />
         <div className="review-reminder-kicker">{isZh ? '今日复习' : 'YOUR DAILY REVIEW'}</div>
         <button type="button" className="review-reminder-close" onClick={dismiss} aria-label={isZh ? '稍后复习' : 'Review later'}>×</button>
         <div ref={countRef} className="review-reminder-count">{count}<span>{isZh ? '个待复习单词' : 'WORDS READY'}</span></div>

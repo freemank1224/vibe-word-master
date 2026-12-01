@@ -1,57 +1,28 @@
-import React, { useEffect } from 'react';
-import confetti from 'canvas-confetti';
-import { Achievement } from '../../services/achievementService';
+import React from 'react';
+import { RewardDialog } from '../Coin/RewardDialog';
+import type { Achievement } from '../../services/achievementService';
 import { ACHIEVEMENT_ICONS } from './AchievementIcons';
+import { DailyCompanion } from '../DailyCompanion';
 import { CoinIcon } from '../Coin/CoinIcon';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { achievementLocale } from '../../utils/achievementLocale';
 
 interface AchievementUnlockModalProps {
   achievement: Achievement;
+  coinsAwarded: number;
   onClose: () => void;
 }
 
-export const AchievementUnlockModal: React.FC<AchievementUnlockModalProps> = ({ achievement, onClose }) => {
+export const AchievementUnlockModal: React.FC<AchievementUnlockModalProps> = ({ achievement, coinsAwarded, onClose }) => {
   const { isZh } = useLanguage();
   const copy = achievementLocale(achievement, isZh);
-  useEffect(() => {
-    // Fire confetti on mount
-    const duration = 3000;
-    const end = Date.now() + duration;
-
-    const frame = () => {
-      confetti({
-        particleCount: 2,
-        angle: 60,
-        spread: 55,
-        origin: { x: 0 },
-        colors: ['#00f0ff', '#ffffff', '#fbbf24'] // Electric blue, white, amber
-      });
-      confetti({
-        particleCount: 2,
-        angle: 120,
-        spread: 55,
-        origin: { x: 1 },
-        colors: ['#00f0ff', '#ffffff', '#fbbf24']
-      });
-
-      if (Date.now() < end) {
-        requestAnimationFrame(frame);
-      }
-    };
-
-    frame();
-  }, []);
-
   const Icon = ACHIEVEMENT_ICONS[achievement.id] || achievement.emoji;
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-      {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/80 backdrop-blur-sm" onClick={onClose}></div>
-
+    <RewardDialog label={copy.title} onClose={onClose} cue={achievement.id}>
       {/* Modal Card */}
-      <div className="relative bg-dark-charcoal border-2 border-electric-blue rounded-3xl p-8 max-w-sm w-full text-center shadow-[0_0_50px_rgba(0,240,255,0.3)] animate-bounce-in transform scale-100 opacity-100">
+      <div className="relative bg-dark-charcoal border-2 border-electric-blue rounded-3xl p-8 max-w-sm w-full text-center shadow-[0_0_50px_rgba(0,240,255,0.3)] motion-safe:animate-bounce-in">
+        <DailyCompanion pose="celebrate" size={144} className="daily-companion--corner" cue={achievement.id} />
         
         {/* Glowing Background Effect */}
         <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-48 h-48 bg-electric-blue/20 rounded-full blur-3xl -z-10"></div>
@@ -64,8 +35,8 @@ export const AchievementUnlockModal: React.FC<AchievementUnlockModalProps> = ({ 
           {copy.title}
         </h2>
         
-        <div className="flex justify-center mb-6">
-          <div className="w-32 h-32 rounded-3xl bg-black/30 border-2 border-electric-blue flex items-center justify-center p-4 shadow-[0_0_30px_rgba(0,240,255,0.4)] relative">
+        <div className="mb-6 flex items-center justify-center gap-4">
+          <div className="w-24 h-24 rounded-3xl bg-black/30 border-2 border-electric-blue flex items-center justify-center p-4 shadow-[0_0_30px_rgba(0,240,255,0.4)] relative">
              <div className="w-full h-full text-white">
                 {Icon}
              </div>
@@ -76,8 +47,12 @@ export const AchievementUnlockModal: React.FC<AchievementUnlockModalProps> = ({ 
           {copy.description}
         </p>
 
-        <div className="mb-8 inline-flex items-center gap-1.5 rounded-full border border-electric-green/40 bg-electric-green/10 px-4 py-1.5 font-mono text-sm text-electric-green">
-          +10 <CoinIcon fontSize="16px" />
+        <div className="mb-4 min-h-9" aria-live="polite">
+          {coinsAwarded > 0 && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-electric-green/40 bg-electric-green/10 px-4 py-1.5 font-mono text-sm text-electric-green">
+              +{coinsAwarded} <CoinIcon fontSize="16px" />
+            </span>
+          )}
         </div>
 
         <button
@@ -87,6 +62,6 @@ export const AchievementUnlockModal: React.FC<AchievementUnlockModalProps> = ({ 
           {isZh ? '太棒了！' : 'Awesome!'}
         </button>
       </div>
-    </div>
+    </RewardDialog>
   );
 };

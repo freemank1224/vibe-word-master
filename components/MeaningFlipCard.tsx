@@ -1,9 +1,12 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { WordMeaningOption } from '../types';
 import { useLanguage } from '../contexts/LanguageContext';
 import { normalizeChineseMeaning } from '../utils/chineseMeaning';
 import { chineseWordMeaning } from '../utils/wordMeaningLocale';
+import { playCompanionSound } from '../utils/companionSound';
+import { DailyCompanion } from './DailyCompanion';
+import './MeaningFlipCard.css';
 
 interface MeaningFlipCardProps {
   front: React.ReactNode;
@@ -30,6 +33,9 @@ const meaningPreviewStyle: React.CSSProperties = {
   overflow: 'hidden',
 };
 
+// Flipped cards retain their meanings. Only the card most recently opened has a reader.
+let dismissActiveReader: (() => void) | undefined;
+
 export const MeaningFlipCard: React.FC<MeaningFlipCardProps> = ({
   front,
   wordText,
@@ -44,10 +50,12 @@ export const MeaningFlipCard: React.FC<MeaningFlipCardProps> = ({
 }) => {
   const { isZh } = useLanguage();
   const [isFlipped, setIsFlipped] = useState(false);
+  const [showCardReader, setShowCardReader] = useState(false);
   const [isMeaningOverlayOpen, setIsMeaningOverlayOpen] = useState(false);
   const [overlayStyle, setOverlayStyle] = useState<React.CSSProperties>({ opacity: 0 });
-  const meaningTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const overlayCloseTimerRef = useRef<number | null>(null);
   const normalizedMeaningOptions = (meaningOptions || []).filter(option => !!normalizeChineseMeaning(option?.meaningZh));
   const displayMeaning = chineseWordMeaning({ definition_cn: meaning || null, meaning_options: meaningOptions, selected_meaning_key: selectedMeaningKey })
@@ -61,9 +69,21 @@ export const MeaningFlipCard: React.FC<MeaningFlipCardProps> = ({
     }
   };
 
+  const dismissReader = useCallback(() => {
+    setShowCardReader(false);
+    setIsMeaningOverlayOpen(false);
+  }, []);
+
+  const claimReader = () => {
+    if (dismissActiveReader !== dismissReader) dismissActiveReader?.();
+    dismissActiveReader = dismissReader;
+  };
+
   const openMeaningOverlay = () => {
-    if (normalizedMeaningOptions.length === 0) return;
+    if (disabled || !isFlipped || normalizedMeaningOptions.length === 0) return;
     clearOverlayCloseTimer();
+    claimReader();
+    setShowCardReader(true);
     setIsMeaningOverlayOpen(true);
   };
 
@@ -77,48 +97,40 @@ export const MeaningFlipCard: React.FC<MeaningFlipCardProps> = ({
     overlayCloseTimerRef.current = window.setTimeout(() => {
       setIsMeaningOverlayOpen(false);
       overlayCloseTimerRef.current = null;
-    }, 100);
+    }, 180);
   };
 
   useEffect(() => {
-    return () => clearOverlayCloseTimer();
-  }, []);
+    return () => {
+      clearOverlayCloseTimer();
+      if (dismissActiveReader === dismissReader) dismissActiveReader = undefined;
+    };
+  }, [dismissReader]);
 
   useLayoutEffect(() => {
-    if (!isMeaningOverlayOpen || !meaningTriggerRef.current || !overlayRef.current) return;
+    if (!isMeaningOverlayOpen || !cardRef.current || !overlayRef.current) return;
 
     const updatePosition = () => {
-      if (!meaningTriggerRef.current || !overlayRef.current) return;
-
-      const triggerRect = meaningTriggerRef.current.getBoundingClientRect();
+      if (!cardRef.current || !overlayRef.current) return;
+      const cardRect = cardRef.current.getBoundingClientRect();
       const overlayRect = overlayRef.current.getBoundingClientRect();
       const viewportWidth = window.innerWidth;
       const viewportHeight = window.innerHeight;
       const gap = 12;
 
-      let left = triggerRect.left;
-      let top = triggerRect.bottom + gap;
-
-      if (left + overlayRect.width > viewportWidth - gap) {
-        left = viewportWidth - overlayRect.width - gap;
-      }
-      if (left < gap) {
-        left = gap;
+      if (cardRect.bottom <= 0 || cardRect.top >= viewportHeight) {
+        setIsMeaningOverlayOpen(false);
+        return;
       }
 
-      if (top + overlayRect.height > viewportHeight - gap) {
-        top = triggerRect.top - overlayRect.height - gap;
-      }
-      if (top < gap) {
-        top = Math.max(gap, viewportHeight - overlayRect.height - gap);
-      }
-
+      const roomBelow = viewportHeight - cardRect.bottom - 2 * gap;
+      const roomAbove = cardRect.top - 2 * gap;
+      const below = roomBelow >= 420 || roomBelow >= roomAbove;
       setOverlayStyle({
-        position: 'fixed',
-        top,
-        left,
-        maxWidth: Math.min(448, viewportWidth - gap * 2),
-        maxHeight: Math.min(420, viewportHeight - gap * 2),
+        left: Math.max(gap, Math.min(cardRect.left, viewportWidth - overlayRect.width - gap)),
+        top: below ? cardRect.bottom + gap : undefined,
+        bottom: below ? undefined : viewportHeight - cardRect.top + gap,
+        maxHeight: Math.min(420, below ? roomBelow : roomAbove),
         opacity: 1,
       });
     };
@@ -135,62 +147,86 @@ export const MeaningFlipCard: React.FC<MeaningFlipCardProps> = ({
 
   const toggleFlip = () => {
     if (disabled) return;
+    playCompanionSound('page');
+    closeMeaningOverlay();
+    if (!isFlipped) claimReader();
+    setShowCardReader(!isFlipped);
     setIsFlipped(prev => !prev);
   };
 
   return (
     <div
+      ref={cardRef}
       role="button"
       tabIndex={disabled ? -1 : 0}
       aria-pressed={isFlipped}
       onClick={toggleFlip}
+      onMouseEnter={isMeaningOverlayOpen ? clearOverlayCloseTimer : undefined}
+      onMouseLeave={isMeaningOverlayOpen ? scheduleMeaningOverlayClose : undefined}
       onKeyDown={(event) => {
         if (disabled) return;
+        if (event.key === 'Escape' && isMeaningOverlayOpen) {
+          event.stopPropagation();
+          closeMeaningOverlay();
+          return;
+        }
+        if (event.target !== event.currentTarget) return;
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
           toggleFlip();
         }
       }}
-      className={`relative cursor-pointer outline-none [perspective:1200px] ${disabled ? 'cursor-default' : ''} ${className}`.trim()}
+      className={`relative cursor-pointer rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-electric-blue [perspective:1200px] ${disabled ? 'cursor-default' : ''} ${className}`.trim()}
     >
       <div
-        className="relative h-full w-full transition-transform duration-500"
+        className="absolute inset-0 transition-transform duration-500 motion-reduce:transition-none"
         style={{
           transformStyle: 'preserve-3d',
           transform: isFlipped ? 'rotateY(180deg)' : 'rotateY(0deg)',
         }}
       >
-        <div className={`absolute inset-0 ${frontClassName}`.trim()} style={faceStyle}>
+        <div inert={isFlipped} className={`absolute inset-0 ${frontClassName}`.trim()} style={faceStyle}>
           {front}
         </div>
         <div
+          inert={!isFlipped}
           className={`absolute inset-0 ${backClassName}`.trim()}
           style={{
             ...faceStyle,
             transform: 'rotateY(180deg)',
           }}
         >
-          <div className="flex h-full flex-col rounded-inherit">
-            <div className="min-w-0 overflow-hidden">
-              <p className="text-[10px] font-mono uppercase tracking-[0.24em] text-gray-500">{isZh ? '中文释义' : 'Chinese meaning'}</p>
-              <button
-                ref={meaningTriggerRef}
-                type="button"
-                onClick={(event) => event.stopPropagation()}
-                onMouseEnter={openMeaningOverlay}
-                onMouseLeave={scheduleMeaningOverlayClose}
-                onFocus={openMeaningOverlay}
-                onBlur={scheduleMeaningOverlayClose}
-                className="mt-3 block w-full cursor-help overflow-hidden rounded-lg text-left outline-none"
+          <div className={showCardReader ? 'meaning-card-with-reader' : undefined}>
+            <p className="text-[10px] font-mono uppercase leading-tight tracking-[0.1em] text-slate-400">{isZh ? '中文释义' : 'Chinese meaning'}</p>
+            <button
+              type="button"
+              aria-expanded={normalizedMeaningOptions.length ? isMeaningOverlayOpen : undefined}
+              onClick={(event) => {
+                event.stopPropagation();
+                openMeaningOverlay();
+              }}
+              onMouseEnter={openMeaningOverlay}
+              onFocus={openMeaningOverlay}
+              onBlur={scheduleMeaningOverlayClose}
+              onKeyDown={event => {
+                const list = listRef.current;
+                if (!list || list.scrollHeight <= list.clientHeight) return;
+                const distance = { ArrowDown: 40, ArrowUp: -40, PageDown: list.clientHeight, PageUp: -list.clientHeight }[event.key];
+                if (distance) {
+                  event.preventDefault();
+                  list.scrollBy(0, distance);
+                }
+              }}
+              className="mt-1.5 block w-full cursor-help overflow-hidden rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-electric-blue"
+            >
+              <p
+                className="text-sm leading-5 text-white sm:text-base sm:leading-5"
+                style={meaningPreviewStyle}
               >
-                <p
-                  className="text-sm leading-relaxed text-white sm:text-base"
-                  style={meaningPreviewStyle}
-                >
-                  {displayMeaning}
-                </p>
-              </button>
-            </div>
+                {displayMeaning}
+              </p>
+            </button>
+            {showCardReader && !isMeaningOverlayOpen && <DailyCompanion className="meaning-card-reader" pose="read" size={80} />}
           </div>
         </div>
       </div>
@@ -202,10 +238,11 @@ export const MeaningFlipCard: React.FC<MeaningFlipCardProps> = ({
           onMouseLeave={scheduleMeaningOverlayClose}
           onMouseDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
-          className="z-[9999] overflow-auto rounded-2xl border border-white/10 bg-[#0e1015]/95 p-4 shadow-[0_24px_60px_rgba(0,0,0,0.55)] backdrop-blur-md"
+          className="meaning-options-popover"
         >
-          <p className="font-mono text-[10px] uppercase tracking-[0.24em] text-electric-blue/80">{isZh ? '全部常见释义' : 'Common meanings'}</p>
-          <div className="mt-3 space-y-2.5">
+          <p className="meaning-options-heading font-mono text-xs uppercase tracking-[0.18em] text-electric-blue">{isZh ? '全部常见释义' : 'Common meanings'}</p>
+          <DailyCompanion className="meaning-options-reader" pose="read" size={132} />
+          <div ref={listRef} className="min-h-0 overflow-y-auto space-y-2.5">
             {normalizedMeaningOptions.map((option) => {
               const isSelected = option.key === selectedMeaningKey || (!selectedMeaningKey && option.meaningZh === displayMeaning);
               return (

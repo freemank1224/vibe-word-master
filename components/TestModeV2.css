@@ -1,0 +1,32 @@
+.test-question-companion {
+  position: absolute;
+  z-index: 1;
+  inset: 0 auto auto 0;
+  transform: translate(-6%, -18%);
+  filter: drop-shadow(0 4px 5px rgb(0 0 0 / 40%));
+}
+
+@media (min-width: 900px) {
+  .test-question-companion {
+    transform: translate(-58%, -18%);
+  }
+
+  .test-answer-stage .test-question-card {
+    height: clamp(180px, 32vh, 360px);
+    margin-bottom: 16px;
+  }
+
+  .test-answer-stage [data-input-variant] {
+    height: clamp(100px, 14vh, 160px);
+  }
+
+  .test-answer-stage input,
+  .test-answer-stage [data-input-variant] > span {
+    font-size: clamp(44px, 8vh, 92px);
+    line-height: 1.1;
+  }
+
+  .test-answer-stage input {
+    padding-block: 12px;
+  }
+}

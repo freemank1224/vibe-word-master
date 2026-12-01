@@ -1,7 +1,8 @@
 import React, { useEffect } from 'react';
 import { useLanguage } from '../../contexts/LanguageContext';
-import confetti from 'canvas-confetti';
+import { RewardDialog } from './RewardDialog';
 import type { DailyLoginReward } from '../../services/coinService';
+import { DailyCompanion } from '../DailyCompanion';
 import { CoinIcon } from './CoinIcon';
 import { playCoinReward } from '../../utils/audioFeedback';
 
@@ -18,32 +19,16 @@ interface DailyLoginRewardModalProps {
  */
 export const DailyLoginRewardModal: React.FC<DailyLoginRewardModalProps> = ({ reward, onClose }) => {
   const { isZh } = useLanguage();
-  useEffect(() => {
-    // Coin jingle
-    playCoinReward();
-
-    // Gold + electric-blue confetti burst
-    const colors = ['#fbbf24', '#f59e0b', '#00f0ff', '#ffffff'];
-    confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 }, colors });
-    const end = Date.now() + 2000;
-    const frame = () => {
-      confetti({ particleCount: 2, angle: 60, spread: 55, origin: { x: 0 }, colors });
-      confetti({ particleCount: 2, angle: 120, spread: 55, origin: { x: 1 }, colors });
-      if (Date.now() < end) requestAnimationFrame(frame);
-    };
-    frame();
-  }, []);
+  useEffect(() => { playCoinReward(); }, []);
 
   const progress7  = reward.streak_7_bonus_today  ? 7 : reward.streak_7_progress;
   const progress30 = reward.streak_30_bonus_today ? 30 : reward.streak_30_progress;
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={isZh ? '每日奖励' : 'Daily Reward'}>
-      {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/80 backdrop-blur-sm" onClick={onClose}></div>
-
+    <RewardDialog label={isZh ? '每日奖励' : 'Daily Reward'} onClose={onClose}>
       {/* Card */}
       <div className="relative bg-dark-charcoal border-2 border-amber-400 rounded-3xl p-8 max-w-sm w-full text-center shadow-[0_0_50px_rgba(251,191,36,0.3)]">
+        <DailyCompanion pose="reward" size={144} className="daily-companion--corner" />
         {/* Glow */}
         <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-48 h-48 bg-amber-400/20 rounded-full blur-3xl -z-10"></div>
 
@@ -53,31 +38,26 @@ export const DailyLoginRewardModal: React.FC<DailyLoginRewardModalProps> = ({ re
         </div>
 
         {/* Big award */}
-        <div className="mb-6">
-          <div className="text-5xl font-bold text-white font-headline tracking-wide">
-            +{reward.total_awarded}
-          </div>
-          <div className="mt-1 flex justify-center">
-            <CoinIcon fontSize="40px" />
-          </div>
+        <div className="mb-4 flex items-center justify-center gap-2 text-5xl font-bold text-white font-headline tracking-wide">
+          +{reward.total_awarded} <CoinIcon fontSize="28px" />
         </div>
 
         {/* Breakdown rows */}
         <div className="mb-6 space-y-1.5 text-sm font-mono">
           <div className="flex justify-between text-text-light/80">
             <span>{isZh ? '每日登录' : 'Daily login'}</span>
-            <span className="text-amber-300">+1</span>
+            <span className="text-amber-300">+{reward.base_award}</span>
           </div>
           {reward.streak_7_bonus_today && (
             <div className="flex justify-between text-electric-green">
               <span>{isZh ? '7 天周期奖励' : '7-day cycle bonus'}</span>
-              <span>+7</span>
+              <span>+{reward.streak_7_bonus}</span>
             </div>
           )}
           {reward.streak_30_bonus_today && (
             <div className="flex justify-between text-electric-blue">
               <span>{isZh ? '30 天周期奖励' : '30-day cycle bonus'}</span>
-              <span>+30</span>
+              <span>+{reward.streak_30_bonus}</span>
             </div>
           )}
         </div>
@@ -122,6 +102,6 @@ export const DailyLoginRewardModal: React.FC<DailyLoginRewardModalProps> = ({ re
           {isZh ? '领取' : 'Collect'}
         </button>
       </div>
-    </div>
+    </RewardDialog>
   );
 };

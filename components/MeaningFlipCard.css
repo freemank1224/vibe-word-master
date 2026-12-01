@@ -1,0 +1,47 @@
+.meaning-card-with-reader {
+  padding-inline-end: 4.25rem;
+}
+
+.meaning-card-reader {
+  position: absolute;
+  inset-block-start: -.625rem;
+  inset-inline-end: -.25rem;
+  filter: drop-shadow(0 2px 3px #090b1680);
+}
+
+.meaning-options-popover {
+  position: fixed;
+  z-index: 9999;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  inline-size: min(25rem, calc(100vw - 24px));
+  max-block-size: min(26.25rem, calc(100dvh - 24px));
+  padding: 3.75rem 1rem 1rem;
+}
+
+.meaning-options-popover::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 3.75rem 0 0;
+  border: 1px solid #ffffff29;
+  border-radius: 1rem;
+  background: #141521;
+  box-shadow: 0 16px 40px #0007;
+}
+
+.meaning-options-heading {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-block-size: 4.75rem;
+  padding-inline-end: 7.5rem;
+}
+
+.meaning-options-reader {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: .75rem;
+  filter: drop-shadow(0 3px 4px #090b1670);
+}

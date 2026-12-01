@@ -1,3 +1,4 @@
+import { DailyCompanion } from './DailyCompanion';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { chineseWordMeaning, wordMeaningForLanguage } from '../utils/wordMeaningLocale';
@@ -137,6 +138,7 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
   // React state — low-frequency HUD aggregates only
   // ----------------------------------------------------------------
   const { isZh } = useLanguage();
+  const [companionDay, setCompanionDay] = useState(() => new Date().getDay());
   const [phase, setPhase] = useState<WordStrikePhase>('INTRO');
   const [selectionMode, setSelectionMode] = useState<'smart' | 'random'>('random');
   const [selectionOverlapRate, setSelectionOverlapRate] = useState(0);
@@ -287,6 +289,7 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
   // ----------------------------------------------------------------
 
   const prepareGame = async () => {
+    setCompanionDay(new Date().getDay());
     if (!canPrepare) return;
 
     setPreparationError(null);
@@ -741,9 +744,8 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
     // Daily MONSTER mans the turret: top-down strike keyframes first, the
     // legacy front-view webp as mid-tier fallback (drawn upright, only the
     // gun swings), vector blob last. Every slot fails independently.
-    const day = new Date().getDay();
-    renderer.setMonsterFrames(getWordStrikeSpritePaths(day));
-    renderer.setMonsterImage(`/monsterImages/M${day}.webp`);
+    renderer.setMonsterFrames(getWordStrikeSpritePaths(companionDay));
+    renderer.setMonsterImage(`/monsterImages/M${companionDay}.webp`);
     renderer.setBackgroundImage(WORD_STRIKE_BG_SRC);
     renderer.setBlockTextures(WORD_STRIKE_BLOCK_SRCS);
 
@@ -764,7 +766,7 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
       rendererRef.current = null;
       void stopCurrentAudio();
     };
-  }, [clearTrackedTimers]);
+  }, [clearTrackedTimers, companionDay]);
 
   // ----------------------------------------------------------------
   // rAF loop — only while PLAYING
@@ -1010,6 +1012,12 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
       ]
     : [];
 
+  const panelCompanionClass = 'pointer-events-none absolute left-6 top-0 z-10 -translate-y-3/4 drop-shadow-lg xl:left-0 xl:top-8 xl:-translate-x-[76%] xl:-translate-y-1/3';
+  const readyCompanion = <img
+    src={getWordStrikeSpritePaths(companionDay).idle} alt="" width={128} height={128}
+    className={`${panelCompanionClass} h-32 w-32 object-contain`}
+  />;
+
   return (
     <div className="fixed inset-0 z-[90] overflow-hidden bg-[radial-gradient(ellipse_at_center,_#232338_0%,_#1A1A2E_55%,_#0F0F20_100%)]">
       <div className="relative flex h-[100dvh] flex-col px-3 pb-3 pt-3 md:px-5 md:pb-4 md:pt-4">
@@ -1082,7 +1090,8 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
         {/* INTRO */}
         {phase === 'INTRO' && (
           <div className="flex flex-1 items-center justify-center">
-            <div className="w-full max-w-3xl rounded-[32px] border border-mid-charcoal bg-dark-charcoal/80 p-8 shadow-2xl backdrop-blur-md md:p-10">
+            <div className="relative w-full max-w-3xl rounded-[32px] border border-mid-charcoal bg-dark-charcoal/80 p-8 shadow-2xl backdrop-blur-md md:p-10">
+              {readyCompanion}
               <div className="grid gap-8 md:grid-cols-[1.15fr_0.85fr]">
                 <div className="space-y-5">
                   <p className="max-w-2xl text-sm leading-7 text-text-light md:text-base">
@@ -1217,7 +1226,8 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
         {/* PREPARING */}
         {phase === 'PREPARING' && (
           <div className="flex flex-1 items-center justify-center">
-            <div className="w-full max-w-2xl rounded-[32px] border border-mid-charcoal bg-dark-charcoal/80 p-8 shadow-2xl backdrop-blur-md md:p-10">
+            <div className="relative w-full max-w-2xl rounded-[32px] border border-mid-charcoal bg-dark-charcoal/80 p-8 shadow-2xl backdrop-blur-md md:p-10">
+              {readyCompanion}
               <div className="text-center">
                 <div className="inline-flex rounded-full border border-electric-green/30 bg-electric-green/10 px-4 py-2 text-xs font-mono uppercase tracking-[0.3em] text-electric-green">
                   <HoverTranslationText text="Preparing Strike Run" translation="正在准备射击" />
@@ -1256,7 +1266,8 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
         {/* READY — this click unlocks the AudioContext (autoplay policy) */}
         {phase === 'READY' && (
           <div className="flex flex-1 items-center justify-center">
-            <div className="w-full max-w-md rounded-[32px] border border-electric-green/30 bg-dark-charcoal/85 p-8 text-center shadow-2xl backdrop-blur-md">
+            <div className="relative w-full max-w-md rounded-[32px] border border-electric-green/30 bg-dark-charcoal/85 p-8 text-center shadow-2xl backdrop-blur-md">
+              {readyCompanion}
               <div className="text-xs font-mono uppercase tracking-[0.3em] text-electric-green/70">
                 <HoverTranslationText text="Ready" translation="准备就绪" />
               </div>
@@ -1526,7 +1537,8 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
         {/* RESULT */}
         {phase === 'RESULT' && result && (
           <div className="flex flex-1 items-center justify-center overflow-y-auto py-4">
-            <div className="w-full max-w-5xl rounded-[32px] border border-mid-charcoal bg-dark-charcoal/85 p-8 shadow-2xl backdrop-blur-md md:p-10">
+            <div className="relative w-full max-w-5xl rounded-[32px] border border-mid-charcoal bg-dark-charcoal/85 p-8 shadow-2xl backdrop-blur-md md:p-10">
+              <DailyCompanion className={panelCompanionClass} day={companionDay} pose={isSubmitting ? 'wait' : result.wordsCorrect ? 'celebrate' : 'read'} size={128} />
               <div className="grid gap-8 md:grid-cols-[1.2fr_0.8fr]">
                 <div>
                   <div className="text-xs font-mono uppercase tracking-[0.35em] text-electric-green/80">

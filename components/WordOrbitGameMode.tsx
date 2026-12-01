@@ -1,3 +1,4 @@
+import { DailyCompanion } from './DailyCompanion';
 import React, { useEffect, useRef, useState } from 'react';
 import type { InputSession, WordEntry } from '../types';
 import {
@@ -26,6 +27,7 @@ export default function WordOrbitGameMode({ allWords, sessions, onComplete, onCa
   const { language, isZh } = useLanguage();
   const t = (zh: string, en: string) => isZh ? zh : en;
   const game = useRef(createWordOrbitState([], '', Date.now()));
+  const [companionDay, setCompanionDay] = useState(() => new Date().getDay());
   const [view, setView] = useState(game.current);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -235,6 +237,7 @@ export default function WordOrbitGameMode({ allWords, sessions, onComplete, onCa
     }
     function start(questions: WordOrbitQuestion[]) {
       if (!questions.length) return;
+      setCompanionDay(new Date().getDay());
       action = null; queued = null; worldTime = 0; burstUntil = 0; burstMessage = null;
       if (burst.current) burst.current.textContent = '';
       composing.current = false;
@@ -322,6 +325,7 @@ export default function WordOrbitGameMode({ allWords, sessions, onComplete, onCa
       <div className="or-location"><span>{ZONES[language][Math.min(2, Math.floor(view.correctCount / 4))]}</span><span>{t('前方', 'Ahead')} · {isZh ? terrain.name : terrain.nameEn}</span></div>
       <div ref={burst} className="or-burst" aria-hidden="true" />
       {view.phase === 'ready' || view.phase === 'paused' ? <div className="or-gate">
+        {view.phase === 'ready' && <DailyCompanion className="or-gate-companion" day={companionDay} still={lightMotion} size={128} pose={loading ? 'wait' : 'welcome'} />}
         <strong>{view.phase === 'paused' ? t('星球等你继续。', 'The planet is waiting for you.') : t('下一步，跨过这个单词。', 'Your next word is your next leap.')}</strong>
         <span>{view.phase === 'paused' ? t('当前输入与剩余时间已保留', 'Your answer and remaining time are saved') : t('答对翻越 · 答错摔跤 · 改对继续', 'Answer to vault · Stumble · Correct and recover')}</span>
         {loading ? <p role="status">{t('正在准备你的复习词…', 'Preparing your review words…')}</p> : loadError ? <><p role="alert">{loadErrorMessage}</p><button className="or-main" onClick={() => void loadQuestions()}>{t('重新准备', 'Try again')}</button></> : !question ? <><p>{t('还没有适合练习的英文单词，请先添加单词和释义。', 'No eligible words yet. Add English words with definitions first.')}</p><button className="or-main" onClick={onCancel}>{t('返回添加单词', 'Back to add words')}</button></> : <button className="or-main" type="button" onClick={() => view.phase === 'paused' ? runtime.current?.resume() : runtime.current?.start(view.questions)}>{view.phase === 'paused' ? t('继续跑 →', 'Keep running →') : t('开始 90 秒 →', 'Start 90 seconds →')}</button>}
@@ -341,7 +345,10 @@ export default function WordOrbitGameMode({ allWords, sessions, onComplete, onCa
         <button type="button" className="or-main" disabled={!playing} onClick={() => act(state => submitWordOrbit(state))}>{isZh ? terrain.verb : terrain.verbEn} <span aria-hidden="true">↵</span></button></div>
       <div className="or-feedback-row"><p id="word-orbit-feedback" role="status" aria-live="polite" data-error={view.invalid}>{formatOrbitMessage(view.feedback, language)}</p><div className="or-assists"><button className="or-quiet" type="button" disabled={!playing || view.hintUsed} onClick={() => act(state => ({ state: hintWordOrbit(state), effects: [] }))}>{t('首字母', 'First letter')}</button><button className="or-quiet" type="button" disabled={!playing} onClick={() => act(state => ({ state: skipWordOrbit(state), effects: [] }))}>{t('绕行', 'Skip')}</button></div></div>
     </section> : <section className="or-result" aria-label={t('本轮结果', 'Run results')}>
-      <span className="or-kicker">{t('这一程的收获', 'YOUR JOURNEY')}</span><h2 ref={resultTitle} tabIndex={-1}>{view.remainingMs <= 0 ? t('时间到，收好这一程。', 'Time’s up. Journey complete.') : t('这一圈，跑完了。', 'Another orbit complete.')}</h2>
+      <div className="or-result-heading">
+        <DailyCompanion className="or-result-companion" day={companionDay} still={lightMotion} size={112} pose={view.correctCount ? 'celebrate' : 'read'} />
+        <span className="or-kicker">{t('这一程的收获', 'YOUR JOURNEY')}</span><h2 ref={resultTitle} tabIndex={-1}>{view.remainingMs <= 0 ? t('时间到，收好这一程。', 'Time’s up. Journey complete.') : t('这一圈，跑完了。', 'Another orbit complete.')}</h2>
+      </div>
       <p>{t(`越过 ${view.correctCount} 个障碍 · 最佳 ${view.bestCombo} 连击 · ${view.score} 分 · ${Math.floor(view.distance)} 米`, `${view.correctCount} obstacles cleared · Best combo ${view.bestCombo} · ${view.score} points · ${Math.floor(view.distance)} m`)}</p>
       <div className="or-review">{review.length ? review.map(item => <span key={item.wordId}><b>{item.answer}</b> · {wordOrbitClue(item, language)}</span>) : <span>{t('本轮已作答单词全部独立完成', 'Every answered word completed without help')}</span>}</div>
       <p className="or-save" role="status">{savePending ? t('正在保存本轮练习…', 'Saving this run…') : saveFailed ? t('本轮结果未保存，请重试后继续。', 'Your results could not be saved. Retry to continue.') : t('练习结果已记录；积分仅用于本轮，不计金币和旧排行榜。', 'Practice saved. Points apply to this run only; no coins or leaderboard points are awarded.')}</p>

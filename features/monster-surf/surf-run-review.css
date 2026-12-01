@@ -1,4 +1,16 @@
-.ms-modal.ms-review-result{width:min(1160px,calc(100% - 40px));height:min(700px,calc(100% - 32px));max-height:calc(100% - 32px);padding:23px 26px 20px;display:flex;flex-direction:column;text-align:left;border-color:#62718a;background:#1c1e35;overflow:hidden}
+.ms-modal.ms-review-result {
+  width: min(1160px, calc(100% - 40px));
+  height: min(700px, calc(100% - 52px));
+  max-height: calc(100% - 32px);
+  margin-block-start: 20px;
+  padding: 23px 26px 20px;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  border-color: #62718a;
+  background: #1c1e35;
+  overflow: visible;
+}
 .ms-review-result-heading{flex-shrink:0;padding-bottom:16px}
 .ms-review-result .ms-review-result-heading h2{margin:6px 0 0;font-size:32px;letter-spacing:.5px}
 .ms-review-result-body{display:grid;grid-template-columns:264px minmax(0,1fr);gap:24px;flex:1;min-height:0;overflow:hidden}
@@ -82,3 +94,16 @@
 .ms-settlement-banner .ms-settlement-balance{border-left:1px solid #74775166;padding-left:24px;gap:6px}
 .ms-settlement-banner .ms-settlement-balance strong{font-size:27px;color:#fff}.ms-settlement-banner .ms-settlement-balance span{font-size:10px}
 @media(max-height:800px){.ms-review-result .ms-settlement-banner{margin-bottom:12px}.ms-review-result .ms-settlement-banner.ms-settlement{padding:10px 16px;gap:20px}.ms-settlement-banner .ms-settlement-award strong{font-size:29px}.ms-settlement-banner .ms-settlement-balance strong{font-size:23px}}
+
+.ms-review-result-heading {
+  position: relative;
+  min-height: 64px;
+  padding-inline: 106px;
+  text-align: center;
+}
+.ms-review-companion {
+  position: absolute;
+  right: 8px;
+  top: -38px;
+  filter: drop-shadow(0 3px 5px #0b243966);
+}

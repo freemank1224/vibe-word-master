@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { DailyCompanion } from './DailyCompanion';
+import { playCompanionSound } from '../utils/companionSound';
 import { LargeWordInput } from './LargeWordInput';
 import { Confetti } from './Confetti';
 import { useT } from '../hooks/useT';
@@ -15,25 +17,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStart }) => {
   const [demoStatus, setDemoStatus] = useState<'idle' | 'correct' | 'wrong'>('idle');
   const [showConfetti, setShowConfetti] = useState(false);
   
-  // Mascot & Theme Logic
-  const getMascotTheme = () => {
-    // 0 = Sunday, 1 = Monday, etc.
-    const day = new Date().getDay();
-    // Fallback mapping if explicit colors needed per mascot
-    const themes = [
-        { src: '/monsterImages/M0.webp', color: '#FF5722', glow: 'rgba(255, 87, 34, 0.6)' }, // Sun (Red/Orange)
-        { src: '/monsterImages/M1.webp', color: '#00F0FF', glow: 'rgba(0, 240, 255, 0.6)' }, // Mon (Electric Blue)
-        { src: '/monsterImages/M2.webp', color: '#2EE67C', glow: 'rgba(46, 230, 124, 0.6)' }, // Tue (Green)
-        { src: '/monsterImages/M3.webp', color: '#BB00FF', glow: 'rgba(187, 0, 255, 0.6)' }, // Wed (Purple)
-        { src: '/monsterImages/M4.webp', color: '#FFD700', glow: 'rgba(255, 215, 0, 0.6)' }, // Thu (Gold)
-        { src: '/monsterImages/M5.webp', color: '#00E676', glow: 'rgba(0, 230, 118, 0.6)' }, // Fri (Bright Green)
-        { src: '/monsterImages/M6.webp', color: '#FF4081', glow: 'rgba(255, 64, 129, 0.6)' }, // Sat (Pink)
-    ];
-    return themes[day] || themes[0];
-  };
-
-  const currentTheme = getMascotTheme();
-
   useEffect(() => {
     let mounted = true;
     let timeoutId: NodeJS.Timeout;
@@ -143,9 +126,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStart }) => {
                   {t.landingDesc}
                 </p>
 
-                <div className="pt-4">
+                <div>
+                  <div className="flex items-center justify-center gap-4 md:justify-start">
                     <button 
-                        onClick={onStart}
+                        onClick={() => { playCompanionSound('hello'); onStart(); }}
                         className="group relative px-8 py-4 bg-gradient-to-r from-electric-blue to-electric-purple rounded-xl font-headline text-2xl tracking-widest text-white shadow-[0_0_20px_rgba(0,240,255,0.3)] hover:shadow-[0_0_40px_rgba(187,0,255,0.5)] transition-all duration-300 transform hover:scale-105 active:scale-95"
                     >
                         <span className="relative z-10 flex items-center gap-3">
@@ -154,7 +138,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStart }) => {
                         </span>
                         <div className="absolute inset-0 bg-white/20 rounded-xl opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
                     </button>
-                    <p className="mt-4 text-sm text-gray-500 font-mono">
+                  </div>
+                    <p className="mt-1 text-sm text-gray-500 font-mono">
                       {t.createAccountPrompt}
                     </p>
                 </div>
@@ -162,16 +147,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStart }) => {
 
             {/* Right Content - Visual Demo */}
             <div className="relative">
-                 {/* Mascot Floating */}
-                <div className="absolute -top-24 -right-12 w-48 h-48 md:w-64 md:h-64 z-20 animate-bounce" style={{ animationDuration: '3s' }}>
-                    <img 
-                        src={currentTheme.src} 
-                        alt="Mascot" 
-                        className="w-full h-full object-contain transition-all duration-500"
-                        style={{ filter: `drop-shadow(0 0 25px ${currentTheme.glow})` }}
-                    />
-                </div>
-
                 {/* Mock Phone/App Interface */}
                 <div className="relative bg-light-charcoal/80 backdrop-blur-xl border border-white/10 rounded-3xl p-6 md:p-8 shadow-2xl transform rotate-[-2deg] hover:rotate-0 transition-transform duration-500">
                     <div className="mb-6 flex justify-between items-center opacity-50">
@@ -183,8 +158,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStart }) => {
                         >
                           {isZh ? '中文' : 'EN'}
                         </button>
-                        <div className="h-4 w-24 bg-mid-charcoal rounded animate-pulse" />
                     </div>
+                    <DailyCompanion pose="welcome" size={144} className="absolute -top-16 right-2 drop-shadow-lg" />
 
                     <div className="space-y-6">
                         <div className="text-center space-y-2">
@@ -192,10 +167,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStart }) => {
                           <div className="font-headline text-3xl text-white">{t.typeTheWord}</div>
                         </div>
 
-                        <div className="pointer-events-none flex justify-center w-full overflow-hidden">
+                        <div inert className="pointer-events-none flex justify-center w-full overflow-hidden">
                              {/* Container to constrain width */}
                              <div className="w-[85%] max-w-full"> 
                                 <LargeWordInput 
+                                    autoFocus={false}
+                                    manageFocus={false}
                                     value={demoWord}
                                     onChange={() => {}}
                                     status={demoStatus}

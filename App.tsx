@@ -36,6 +36,7 @@ import { fetchSavedDictionaryData, playWordAudio as playWordAudioService, type D
 import { DEFINITION_BACKFILL_INTERVAL_MS, DEFINITION_BACKFILL_RETRY_MS, isSupabaseRateLimited, withDefinitionBackfillPermit } from './services/definitionBackfillPacing';
 import { dictionaryBackfillFilters, missingDictionaryFields, needsDictionaryEnrichment } from './services/testPreparation';
 import { playDing, playBuzzer, playAchievementUnlock } from './utils/audioFeedback';
+import { playCompanionSound } from './utils/companionSound';
 import { cacheGeneratedImageForWord, getCachedImageDataUrl, getCachedImageWordIds } from './services/imageCache';
 import { AchievementsPanel } from './components/Achievements/AchievementsPanel';
 import { calculateAchievements, ACHIEVEMENTS, Achievement } from './services/achievementService';
@@ -55,6 +56,7 @@ import { HoverTranslationText } from './components/HoverTranslationText';
 import { getShanghaiDateString } from './utils/timezone';
 import { WORD_LEARNING_CONFIG } from './config/wordLearningConfig';
 import { useLanguage } from './contexts/LanguageContext';
+import { DailyCompanion } from './components/DailyCompanion';
 import { DailyReviewReminder, ReviewBadge } from './components/DailyReviewReminder';
 import { createReviewReminderHistory, shouldShowDailyReviewReminder } from './utils/dailyReviewReminder';
 import { useT } from './hooks/useT';
@@ -218,16 +220,17 @@ const App: React.FC = () => {
   const refreshRequestRef = useRef(0);
 
   // 通知系统
-  const [notification, setNotification] = useState<{ message: string | { en: string; zh: string }; type: 'success' | 'warning' | 'error' } | null>(null);
+  const [notification, setNotification] = useState<{ message: string | { en: string; zh: string }; type: 'success' | 'warning' | 'error'; pose?: 'celebrate' | 'wait' } | null>(null);
   const imageGenDebugRef = useRef<ImageGenDebugEntry[]>([]);
 
-  const showNotification = (message: string | { en: string; zh: string }, type: 'success' | 'warning' | 'error' = 'success') => {
-    setNotification({ message, type });
-    setTimeout(() => setNotification(null), 5000); // 5秒后自动消失
+  const showNotification = (message: string | { en: string; zh: string }, type: 'success' | 'warning' | 'error' = 'success', pose?: 'celebrate' | 'wait') => {
+    const next = { message, type, pose };
+    setNotification(next);
+    setTimeout(() => setNotification(current => current === next ? null : current), 5000);
   };
 
-  const showLocalizedNotification = (en: string, zh: string, type: 'success' | 'warning' | 'error' = 'success') => {
-    showNotification({ en, zh }, type);
+  const showLocalizedNotification = (en: string, zh: string, type: 'success' | 'warning' | 'error' = 'success', pose?: 'celebrate' | 'wait') => {
+    showNotification({ en, zh }, type, pose);
   };
 
   const appendImageGenDebug = useCallback((stage: string, payload?: any) => {
@@ -451,7 +454,7 @@ const App: React.FC = () => {
   
   // Achievement State
   const [unlockedAchievements, setUnlockedAchievements] = useState<Set<string>>(new Set());
-  const [achievementQueue, setAchievementQueue] = useState<Achievement[]>([]);
+  const [achievementQueue, setAchievementQueue] = useState<{ achievement: Achievement; coinsAwarded: number }[]>([]);
   const [isReconciled, setIsReconciled] = useState(false);
   const [showAccountPanel, setShowAccountPanel] = useState(false);
   const [showGlobalLeaderboard, setShowGlobalLeaderboard] = useState(false);
@@ -876,7 +879,11 @@ const App: React.FC = () => {
   // Achievement Tracking (Phase 2: Live Events)
   useEffect(() => {
     // Block until reconciliation is complete to avoid "double-counting" historical achievements
-    if (loadingData || !isReconciled) return;
+    const userId = dataUserId;
+    const revision = dataIdentityRevision;
+    const isCurrent = () => authUserIdRef.current === userId && authIdentityRevisionRef.current === revision;
+    if (loadingData || !isReconciled || !userId || !isCurrent()
+      || loadedDataIdentityRef.current?.userId !== userId || loadedDataIdentityRef.current.revision !== revision) return;
 
     const currentStatuses = calculateAchievements(words, sessions, Object.values(dailyStats));
 
@@ -893,7 +900,7 @@ const App: React.FC = () => {
             if (ach) {
                 newlyUnlocked++;
                 // 1. Add to queue (Celebration!)
-                setAchievementQueue(prev => [...prev, ach]);
+                setAchievementQueue(prev => [...prev, { achievement: ach, coinsAwarded: 0 }]);
                 playAchievementUnlock();
 
                 // 2. Update local state
@@ -904,12 +911,13 @@ const App: React.FC = () => {
                 });
 
                 // 3. Persist to DB + award coins
-                if (session?.user?.id) {
-                    saveUserAchievement(session.user.id, status.id);
-                    void awardAchievementCoins(status.id).then(a => {
-                      if (a > 0) void refreshCoinBalance();
-                    });
-                }
+                saveUserAchievement(userId, status.id);
+                void awardAchievementCoins(status.id).then(coinsAwarded => {
+                  if (coinsAwarded <= 0 || !isCurrent()) return;
+                  setAchievementQueue(queue => queue.map(entry => entry.achievement.id === status.id
+                    ? { ...entry, coinsAwarded } : entry));
+                  void refreshCoinBalance();
+                });
             }
         }
     });
@@ -917,13 +925,13 @@ const App: React.FC = () => {
     // All-achievements bonus: fire once when the count crosses 10.
     if (newlyUnlocked > 0 && prevCount < 10 && prevCount + newlyUnlocked >= 10) {
       void awardAllAchievementsBonus().then(b => {
-        if (b > 0) {
+        if (b > 0 && isCurrent()) {
           void refreshCoinBalance();
           setPendingCoinReward({ amount: b, source: 'achievement_bonus' });
         }
       });
     }
-  }, [words, sessions, dailyStats, loadingData, unlockedAchievements, session, isReconciled]);
+  }, [words, sessions, dailyStats, loadingData, unlockedAchievements, dataUserId, dataIdentityRevision, isReconciled, refreshCoinBalance]);
 
   // Derived Stats (Merged: DB History + Live Local Updates)
   // We use the DB loaded stats as base.
@@ -1205,11 +1213,11 @@ const App: React.FC = () => {
   const handleSaveSession = async (
     wordList: EditableWord[], 
     deletedIds: string[]
-  ) => {
-    if (!session?.user) return;
-    
+  ): Promise<'saved' | 'retry' | 'aborted'> => {
+    if (!session?.user) return 'aborted';
+    const idsToProcess = new Set<string>();
+
     try {
-      const idsToProcess = new Set<string>();
 
       if (editingSessionId) {
         // UPDATE EXISTING SESSION
@@ -1267,44 +1275,8 @@ const App: React.FC = () => {
         });
         wordsData.forEach((w: any) => idsToProcess.add(w.id));
       }
-      
-      // RELOAD DATA IMMEDIATELY (Blocking)
-      // This ensures that when we switch to dashboard, the data is FRESH.
-      const { sessions: dashboardSessions, words: dashboardWords } = await fetchUserData(session.user.id);
-        if (authUserIdRef.current !== session.user.id) return;
-      setSessions(dashboardSessions);
-      setWords(dashboardWords);
-
-      setMode('DASHBOARD');
-      setEditingSessionId(null);
-
-      // Trigger Background Process
-      const wordsToProcess = dashboardWords.filter(w => idsToProcess.has(w.id));
-      appendImageGenDebug('post_save_process_selection', {
-        idsToProcessCount: idsToProcess.size,
-        wordsToProcessCount: wordsToProcess.length,
-        wordsToProcess: wordsToProcess.map(w => ({ id: w.id, text: w.text, hasImagePath: !!w.image_path })),
-      });
-
-      if (idsToProcess.size > 0 && wordsToProcess.length === 0) {
-        showLocalizedNotification("Image generation could not start. No matching saved words were found. Please try again.", "⚠️ 生图任务未启动：保存后未匹配到可处理词条（请查看控制台 dumpImageGenDebug()）", 'warning');
-      }
-
-      processBackgroundData(session.user.id, wordsToProcess);
-
-      // ✅ 成功保存到云端，清除本地备份
-      if (editingSessionId) {
-        const localBackup = await loadLocalBackup(session?.user?.id);
-        if (localBackup) {
-          const updatedBackup = {
-            ...localBackup,
-            sessions: localBackup.sessions.filter(s => s.id !== editingSessionId)
-          };
-          await saveLocalBackup(updatedBackup, session?.user?.id);
-        }
-      }
-
     } catch (e) {
+      if (authUserIdRef.current !== session.user.id) return 'aborted';
       console.error("❌ Failed to save session to cloud:", e);
 
       // 💾 保存到本地备份（离线优先模式）
@@ -1317,6 +1289,7 @@ const App: React.FC = () => {
         wordCount: wordList.length,
         targetCount: wordList.length,
         deleted: false,
+        syncStatus: 'pending',
         libraryTag: existingSession?.libraryTag || 'Custom'
       };
 
@@ -1349,13 +1322,9 @@ const App: React.FC = () => {
       });
 
       // 保存到本地
-  const savedLocally = await saveSessionToLocal(sessionData, wordsData, 'pending', session.user.id);
-
-      if (authUserIdRef.current !== session.user.id) return;
-      if (!savedLocally) {
-        showLocalizedNotification("Local storage is full and the offline backup failed. Keep this page open, free some storage, and save again.", "❌ 当前设备本地存储已满，离线备份失败。请先不要离开此页面，清理设备存储后重试保存。", 'error');
-        return;
-      }
+      const savedLocally = await saveSessionToLocal(sessionData, wordsData, 'pending', session.user.id);
+      if (authUserIdRef.current !== session.user.id) return 'aborted';
+      if (!savedLocally) return 'retry';
 
       // 更新本地状态
       setSessions(prev => {
@@ -1389,8 +1358,55 @@ const App: React.FC = () => {
       setEditingSessionId(null);
 
       // 用户友好提示
-      showLocalizedNotification("Saved locally due to connection error. Sync will resume when you reconnect.", "连接失败，数据已保存在本机，网络恢复后会自动同步。", 'warning');
+      showLocalizedNotification("Saved locally due to connection error. Sync will resume when you reconnect.", "连接失败，数据已保存在本机，网络恢复后会自动同步。", 'warning', 'wait');
+      return 'saved';
     }
+
+    // The write has been acknowledged. A subsequent read or cleanup failure
+    // must never queue the already-saved session as a new offline write.
+    if (authUserIdRef.current !== session.user.id) return 'aborted';
+    try {
+      const { sessions: dashboardSessions, words: dashboardWords } = await fetchUserData(session.user.id);
+      if (authUserIdRef.current !== session.user.id) return 'aborted';
+      setSessions(dashboardSessions);
+      setWords(dashboardWords);
+
+      setMode('DASHBOARD');
+      setEditingSessionId(null);
+
+      // Trigger Background Process
+      const wordsToProcess = dashboardWords.filter(w => idsToProcess.has(w.id));
+      appendImageGenDebug('post_save_process_selection', {
+        idsToProcessCount: idsToProcess.size,
+        wordsToProcessCount: wordsToProcess.length,
+        wordsToProcess: wordsToProcess.map(w => ({ id: w.id, text: w.text, hasImagePath: !!w.image_path })),
+      });
+
+      if (idsToProcess.size > 0 && wordsToProcess.length === 0) {
+        showLocalizedNotification("Image generation could not start. No matching saved words were found. Please try again.", "⚠️ 生图任务未启动：保存后未匹配到可处理词条（请查看控制台 dumpImageGenDebug()）", 'warning');
+      } else {
+        showLocalizedNotification('Session saved to the cloud.', '本批次已保存到云端。', 'success', 'celebrate');
+      }
+
+      void processBackgroundData(session.user.id, wordsToProcess);
+    } catch (error) {
+      if (authUserIdRef.current !== session.user.id) return 'aborted';
+      console.warn('[Session] Saved, but could not refresh the dashboard', error);
+      setMode('DASHBOARD');
+      setEditingSessionId(null);
+      setDataError(copy('Your session was saved to the cloud. Reconnect to reload your word library.', '本批次已保存到云端。请重新连接以加载词库。'));
+    }
+    if (editingSessionId) {
+      try {
+        const backup = await loadLocalBackup(session.user.id);
+        if (backup) {
+          await saveLocalBackup({ ...backup, sessions: backup.sessions.filter(item => item.id !== editingSessionId) }, session.user.id);
+        }
+      } catch (error) {
+        console.warn('[Session] Could not clear the local backup after saving', error);
+      }
+    }
+    return 'saved';
   };
 
   const processDefinitionBackfillQueue = useCallback(async () => {
@@ -1865,7 +1881,7 @@ const App: React.FC = () => {
   if (dataError) {
       return (
         <div className="min-h-screen flex flex-col items-center justify-center bg-dark-charcoal p-4 text-center">
-            <span className="material-symbols-outlined text-5xl text-red-500 mb-4">signal_wifi_off</span>
+            <DailyCompanion pose="think" size={152} className="mb-4" />
             <p className="text-white font-headline text-2xl mb-4">{dataError}</p>
             <button 
                 onClick={refreshData}
@@ -1883,7 +1899,8 @@ const App: React.FC = () => {
       {/* 🔔 Notification Toast */}
       {notification && (
         <div
-          className={`fixed top-4 left-1/2 -translate-x-1/2 z-[200] px-6 py-4 rounded-2xl shadow-2xl border-2 flex items-center gap-3 animate-in slide-in-from-top-4 fade-in duration-300 ${
+          role={notification.type === 'error' ? 'alert' : 'status'}
+          className={`pointer-events-none fixed top-4 left-1/2 -translate-x-1/2 z-[200] px-5 py-3 rounded-2xl shadow-2xl border-2 flex items-center gap-3 animate-in slide-in-from-top-4 fade-in duration-300 ${
             notification.type === 'success'
               ? 'bg-electric-green/20 border-electric-green text-white'
               : notification.type === 'warning'
@@ -1891,13 +1908,15 @@ const App: React.FC = () => {
               : 'bg-red-500/20 border-red-500 text-white'
           }`}
         >
-          <span className="material-symbols-outlined text-2xl">
+          {notification.pose && mode === 'DASHBOARD' && !reviewPending && !reviewReminderOwner && !dailyLoginReward && !pendingCoinReward && !achievementQueue.length ? (
+            <DailyCompanion pose={notification.pose} size={104} className="-my-5 -ml-12 drop-shadow-lg" gesture={notification.pose === 'celebrate' ? 'nod' : undefined} />
+          ) : <span className="material-symbols-outlined text-2xl" aria-hidden="true">
             {notification.type === 'success'
               ? 'check_circle'
               : notification.type === 'warning'
               ? 'warning'
               : 'error'}
-          </span>
+          </span>}
           <p className="font-medium">{typeof notification.message === 'string' ? notification.message : isZh ? notification.message.zh : notification.message.en}</p>
         </div>
       )}
@@ -2077,6 +2096,7 @@ const App: React.FC = () => {
           <CoinCounter balance={coinBalance} />
           <ReviewBadge count={dueWords.length} disabled={mode !== 'DASHBOARD'} anchorRef={reviewBadgeRef} onClick={() => {
             if (mode !== 'DASHBOARD' || !dailyRewardSettled || dailyLoginReward || pendingCoinReward || achievementQueue.length) return;
+            playCompanionSound('page');
             reviewHistoryRef.current.markSeen(session.user.id, getShanghaiDateString());
             setReviewReminderOwner(session.user.id);
           }} />
@@ -2205,6 +2225,7 @@ const App: React.FC = () => {
             <LibraryMode
                 words={visibleWords}
                 onClose={() => setMode('DASHBOARD')}
+                onAddWords={() => { setEditingSessionId(null); setMode('INPUT'); }}
                 onTest={handleStartTestFromLibrary}
                 userId={session?.user?.id}
                 onRefresh={refreshData}
@@ -2386,7 +2407,8 @@ const App: React.FC = () => {
         {/* Achievement Unlock Modal */}
         {!dailyLoginReward && !pendingCoinReward && !reviewPending && reviewReminderOwner !== session.user.id && achievementQueue.length > 0 && (
             <AchievementUnlockModal
-                achievement={achievementQueue[0]}
+                achievement={achievementQueue[0].achievement}
+                coinsAwarded={achievementQueue[0].coinsAwarded}
                 onClose={() => setAchievementQueue(prev => prev.slice(1))}
             />
         )}
@@ -2908,6 +2930,7 @@ const Dashboard: React.FC<{
   const tr = (en: string, zh: string) => isZh ? zh : en;
   const t = useT();
   const [carouselIndex, setCarouselIndex] = useState(0);
+  const [dashboardDay] = useState(() => new Date().getDay());
   const [previewImage, setPreviewImage] = useState<{ id: string; text: string; imageSrc: string; sessionId: string } | null>(null);
   const [showAllSessions, setShowAllSessions] = useState(false);
   const recentSessionsRef = useRef<HTMLDivElement>(null);
@@ -3081,7 +3104,7 @@ const Dashboard: React.FC<{
           <div 
             className="text-center md:text-left flex-1 order-first md:order-last relative"
             style={{
-              backgroundImage: `url(/monsterImages/M${new Date().getDay()}.webp)`,
+              backgroundImage: sessions.length ? `url(/monsterImages/M${dashboardDay}.webp)` : undefined,
               backgroundRepeat: 'no-repeat',
               backgroundPosition: 'right top',
               backgroundSize: 'auto 65%',
@@ -3195,8 +3218,9 @@ const Dashboard: React.FC<{
           <div className="bg-dark-charcoal/50 p-1 rounded-2xl border border-mid-charcoal/30">
             {sessions.length === 0 ? (
                 <div className="p-12 border-2 border-dashed border-mid-charcoal rounded-xl text-center text-text-dark h-96 flex flex-col items-center justify-center">
-                    <span className="material-symbols-outlined text-6xl opacity-20 mb-4">layers_clear</span>
-                    <p><HoverTranslationText text="No sessions yet. Start by adding some words!" translation="还没有学习批次，先添加一些单词开始吧！" /></p>
+                    <DailyCompanion pose="wait" size={152} />
+                    <p className="my-3">{tr('No study sessions yet.', '还没有学习批次。')}</p>
+                    <button className="px-4 py-2 rounded-lg bg-mid-charcoal text-electric-green hover:bg-electric-green hover:text-charcoal" onClick={onStartInput}>{t.addWords}</button>
                 </div>
             ) : showAllSessions ? (
                 /* Full List View */
@@ -3226,7 +3250,7 @@ const Dashboard: React.FC<{
                                 <button
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    // Sync will be handled by parent
+                                    onManualSync?.(s.id);
                                   }}
                                   disabled={syncingSessionId === s.id}
                                   className={`p-2 rounded-lg transition-colors ${
@@ -3319,13 +3343,14 @@ const Dashboard: React.FC<{
 const LibraryMode: React.FC<{
     words: WordEntry[];
     onClose: () => void;
+    onAddWords: () => void;
     onTest: (ids: string[]) => void;
     userId?: string;
     onRefresh?: () => void;
   cachedImageWordIds?: Set<string>;
   cachedImageDataUrls?: Record<string, string>;
   onGenerateImageForWord?: (word: { id: string; text: string; language?: string | null; hasExistingImage?: boolean }) => Promise<boolean>;
-}> = ({ words, onClose, onTest, userId, onRefresh, cachedImageWordIds = new Set(), cachedImageDataUrls = {}, onGenerateImageForWord }) => {
+}> = ({ words, onClose, onAddWords, onTest, userId, onRefresh, cachedImageWordIds = new Set(), cachedImageDataUrls = {}, onGenerateImageForWord }) => {
   const { isZh } = useLanguage();
   const tr = (en: string, zh: string) => isZh ? zh : en;
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -3417,6 +3442,7 @@ const LibraryMode: React.FC<{
     }, [selectedLibraries]);
 
     const [searchTerm, setSearchTerm] = useState('');
+    const searchRef = useRef<HTMLInputElement>(null);
     const [randomCount, setRandomCount] = useState<string>('10');
     const [isMouseDown, setIsMouseDown] = useState(false);
     const [playingPreviewWordId, setPlayingPreviewWordId] = useState<string | null>(null);
@@ -3900,6 +3926,7 @@ const LibraryMode: React.FC<{
                         <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-text-dark group-focus-within:text-electric-blue transition-colors">search</span>
                         <input 
                             type="text" 
+                            ref={searchRef}
                             value={searchTerm}
                             onChange={e => setSearchTerm(e.target.value)}
                             placeholder={tr("Search library...", "搜索单词库…")}
@@ -3938,9 +3965,18 @@ const LibraryMode: React.FC<{
                 {/* Word List */}
                 <div className="flex-1 overflow-y-auto custom-scrollbar p-6 bg-dark-charcoal/30">
                     {Object.keys(grouped).length === 0 ? (
-                        <div className="h-full flex flex-col items-center justify-center text-text-dark opacity-50">
-                            <span className="material-symbols-outlined text-6xl mb-4">search_off</span>
-                            <p className="font-headline text-xl">{tr("No words found", "未找到单词")}</p>
+                        <div className="h-full flex flex-col items-center justify-center gap-3 text-text-light">
+                            <DailyCompanion pose="wait" size={152} />
+                            <p role="status" className="font-headline text-xl">{words.length ? tr('No matching words', '没有符合筛选条件的单词') : tr('Your library is empty', '你的词库还是空的')}</p>
+                            <button type="button" className="px-4 py-2 rounded-lg bg-mid-charcoal text-electric-blue hover:bg-electric-blue hover:text-charcoal" onClick={words.length ? () => {
+                              setSearchTerm('');
+                              setSelectedLibraries(new Set(['All']));
+                              setFilterMistakeOnly(false);
+                              setFilterMinErrorCount(null);
+                              searchRef.current?.focus();
+                            } : onAddWords}>
+                              {words.length ? tr('Clear filters', '清除筛选') : tr('Add your first word', '添加第一个单词')}
+                            </button>
                         </div>
                     ) : (
                         Object.keys(grouped).sort().map(letter => {
@@ -4104,7 +4140,7 @@ const LibraryMode: React.FC<{
 const InputMode: React.FC<{ 
   initialWords?: WordEntry[],
   currentLibrary: string, // The library tag of the session being edited (or 'Custom' for new sessions)
-  onComplete: (words: EditableWord[], deletedIds: string[]) => void,
+  onComplete: (words: EditableWord[], deletedIds: string[]) => Promise<'saved' | 'retry' | 'aborted'>,
   onCancel: () => void,
   onDeleteWord?: (id: string) => Promise<void>,
   allWords: WordEntry[],
@@ -4135,6 +4171,13 @@ const InputMode: React.FC<{
   const [isProcessing, setIsProcessing] = useState(false);
   const [validationStage, setValidationStage] = useState<InputValidationStage>('IDLE');
   const [isSaving, setIsSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
+  const [companionDay] = useState(() => new Date().getDay());
+
+  useEffect(() => {
+    if (saveFailed && !isSaving) saveButtonRef.current?.focus();
+  }, [isSaving, saveFailed]);
   const [errorMsg, setErrorMsg] = useState<{ en: string; zh: string } | null>(null);
   const [serviceErrorWord, setServiceErrorWord] = useState<string | null>(null);
 
@@ -4341,7 +4384,6 @@ const InputMode: React.FC<{
     setDrillProgress(0);
     setInputValue('');
     setTimeout(() => setInputStatus('idle'), 1000);
-    playDing();
     if (familyQueue) {
       const nextIndex = familyQueue.index + 1;
       if (nextIndex < familyQueue.forms.length) {
@@ -4523,10 +4565,10 @@ const InputMode: React.FC<{
             setDrillProgress(newProgress);
             setInputValue('');
             setInputStatus('correct');
-            playDing();
-            
             if (newProgress >= repeatCount) {
               finishAddingWord(targetWord);
+            } else {
+              playDing();
             }
         } else {
             // Wrong
@@ -4630,9 +4672,18 @@ const InputMode: React.FC<{
   };
 
   const handleSubmitSession = async () => {
+    if (isSaving) return;
     setIsSaving(true);
-    // deletedIds should be empty if we exclusively use immediate delete, but passing it just in case
-    await onComplete(currentWords, deletedIds);
+    setSaveFailed(false);
+    try {
+      const result = await onComplete(currentWords, deletedIds);
+      if (result === 'retry') setSaveFailed(true);
+    } catch (error) {
+      console.warn('[InputMode] Unable to save this session', error);
+      setSaveFailed(true);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const triggerDraftImageGeneration = useCallback((tempId: string, text: string, language: string = 'en') => {
@@ -4762,9 +4813,9 @@ const InputMode: React.FC<{
 
   if (isSaving) {
     return (
-        <div className="flex flex-col items-center justify-center h-[60vh] gap-4">
-            <span className="material-symbols-outlined text-6xl text-electric-green animate-pulse">cloud_upload</span>
-            <h2 className="font-headline text-2xl text-white"><HoverTranslationText text="Saving Neural Link..." translation="正在保存神经连接数据..." /></h2>
+        <div role="status" className="flex flex-col items-center justify-center h-[60vh] gap-4">
+            <DailyCompanion pose="wait" size={156} day={companionDay} />
+            <h2 className="font-headline text-2xl text-white">{tr('Saving your session…', '正在保存本批次单词…')}</h2>
         </div>
     );
   }
@@ -4814,7 +4865,7 @@ const InputMode: React.FC<{
 
       <div className="relative flex flex-col items-center">
         {/* Drill Indicators */}
-        <div className="flex gap-3 mb-3 h-7 items-end">
+        <div className="flex gap-3 mb-3 h-8 items-center" aria-label={tr(`Repetitions: ${drillProgress} of ${repeatCount}`, `重复拼写：${drillProgress}/${repeatCount}`)}>
             {familyQueue && (
               <div className="self-center flex items-center gap-2 mr-2 px-3 py-1 rounded-full bg-electric-blue/10 border border-electric-blue/30">
                 <span className="font-mono text-[10px] uppercase tracking-wider text-electric-blue">{tr('Family', '词族')} · {familyQueue.headword}</span>
@@ -4826,7 +4877,7 @@ const InputMode: React.FC<{
                 </div>
               </div>
             )}
-            {targetWord && Array.from({ length: repeatCount }).map((_, i) => (
+            {Array.from({ length: repeatCount }).map((_, i) => (
                 <div 
                     key={i} 
                     className={`
@@ -4840,7 +4891,13 @@ const InputMode: React.FC<{
             ))}
         </div>
 
-        <LargeWordInput 
+        <LargeWordInput
+          fillWidth
+          fieldCorner={!pendingMeaningSelection && !previewId && !wordToDelete && !showUnsavedWarning && !saveFailed && (
+            <DailyCompanion day={companionDay} pose="think" size={168}
+              className="absolute left-0 top-0 z-10 -translate-x-1/4 -translate-y-[74%] drop-shadow-[0_4px_5px_#09091899]"
+              gesture={drillProgress > 0 ? 'nod' : undefined} cue={drillProgress} />
+          )}
           value={inputValue} 
           onChange={(v) => {
             setInputValue(v);
@@ -4864,7 +4921,7 @@ const InputMode: React.FC<{
             <div className="absolute top-0 right-0 transform translate-x-full pl-4 hidden md:block w-48">
                  <div className="bg-light-charcoal/50 border border-electric-blue/30 p-4 rounded-2xl backdrop-blur-md">
                      <p className="font-mono text-[10px] uppercase text-text-dark mb-1"><HoverTranslationText text="Target" translation="目标单词" /></p>
-                     <p className="font-serif text-xl text-white truncate">{targetWord}</p>
+                     <p className="break-words font-serif text-xl text-white">{targetWord}</p>
                      <div className="mt-3 border-t border-electric-blue/10 pt-3">
                        <p className="text-sm text-white leading-relaxed break-words">{tr('Add a Chinese meaning after the repetitions.', '完成重复输入后填写中文释义。')}</p>
                      </div>
@@ -5104,13 +5161,22 @@ const InputMode: React.FC<{
       </div>
       
       <div className="flex flex-col items-center gap-4 pt-4 pb-8">
-        <button 
+        {saveFailed && (
+          <div id="session-save-error" role="alert" className="relative w-full max-w-md rounded-xl border border-amber-400/40 bg-light-charcoal py-4 pl-24 pr-5 text-text-light">
+            <DailyCompanion pose="think" day={companionDay} size={124}
+              className="absolute left-0 top-0 -translate-x-1/4 -translate-y-1/4 drop-shadow-[0_3px_4px_#09091888]" />
+            <p>{tr('Your session could not be saved. Keep this page open, check your connection or device storage, then retry.', '本批次保存失败。请保留本页，检查网络或设备存储后重试。')}</p>
+          </div>
+        )}
+        <button
+            ref={saveButtonRef}
+            aria-describedby={saveFailed ? 'session-save-error' : undefined}
             onClick={handleSubmitSession}
             disabled={currentWords.length === 0 || !!targetWord || !!pendingMeaningSelection || !!familyQueue}
             className={`w-full max-w-md py-6 rounded-2xl font-headline text-3xl transition-all transform hover:-translate-y-1 hover:shadow-2xl flex items-center justify-center gap-3 disabled:opacity-50 disabled:transform-none bg-mid-charcoal text-text-light hover:bg-electric-green hover:text-charcoal border-2 border-transparent hover:border-white`}
         >
             <span className="material-symbols-outlined text-4xl">check_circle</span>
-            {targetWord || familyQueue ? <HoverTranslationText text="FINISH WORD FIRST" translation="请先完成当前单词" /> : pendingMeaningSelection ? <HoverTranslationText text="SELECT MEANING FIRST" translation="请先选择释义" /> : (initialWords.length > 0 ? <HoverTranslationText text="UPDATE SESSION" translation="更新本次批次" /> : <HoverTranslationText text="FINISH & SAVE" translation="完成并保存" />)}
+            {targetWord || familyQueue ? <HoverTranslationText text="FINISH WORD FIRST" translation="请先完成当前单词" /> : pendingMeaningSelection ? <HoverTranslationText text="SELECT MEANING FIRST" translation="请先选择释义" /> : saveFailed ? tr('RETRY SAVE', '重新保存') : (initialWords.length > 0 ? <HoverTranslationText text="UPDATE SESSION" translation="更新本次批次" /> : <HoverTranslationText text="FINISH & SAVE" translation="完成并保存" />)}
         </button>
       </div>
 
@@ -5119,6 +5185,7 @@ const InputMode: React.FC<{
           word={pendingMeaningSelection.text}
           initialDrafts={pendingMeaningSelection.initialDrafts}
           onConfirm={confirmMeaningSelection}
+          continuesWithPronunciation={!pendingMeaningSelection.editingTempId && !!familyQueue && familyQueue.index + 1 < familyQueue.forms.length}
           onCancel={pendingMeaningSelection.editingTempId ? closeMeaningEditor : undefined}
         />
       )}

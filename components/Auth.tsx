@@ -1,6 +1,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabaseClient';
+import { DailyCompanion } from './DailyCompanion';
 import { HoverTranslationText } from './HoverTranslationText';
 import { startWatchaOAuth } from '../services/watchaAuthService';
 import { useT } from '../hooks/useT';
@@ -27,24 +28,6 @@ export const Auth: React.FC<AuthProps> = ({ onForgotPassword }) => {
   const [msg, setMsg] = useState('');
   const [msgType, setMsgType] = useState<'success' | 'error' | 'info'>('info');
   const [failedAttempts, setFailedAttempts] = useState(0);
-
-  // Mascot logic
-  const getMascotTheme = () => {
-    const day = new Date().getDay();
-    const themes = [
-        { src: '/monsterImages/M0.webp' },
-        { src: '/monsterImages/M1.webp' },
-        { src: '/monsterImages/M2.webp' },
-        { src: '/monsterImages/M3.webp' },
-        { src: '/monsterImages/M4.webp' },
-        { src: '/monsterImages/M5.webp' },
-        { src: '/monsterImages/M6.webp' },
-        { src: '/monsterImages/M7.webp' },
-    ];
-    return themes[day] || themes[0];
-  };
-
-  const currentTheme = getMascotTheme();
 
   // Reset failed attempts when email or mode changes
   useEffect(() => {
@@ -238,7 +221,7 @@ export const Auth: React.FC<AuthProps> = ({ onForgotPassword }) => {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-dark-charcoal p-4 relative overflow-hidden">
+    <div className="min-h-screen flex items-center justify-center bg-dark-charcoal px-4 pb-4 pt-24 relative overflow-hidden">
         <style>{`
           @keyframes breathe {
             0%, 100% { opacity: 0.3; transform: scale(1); }
@@ -265,18 +248,14 @@ export const Auth: React.FC<AuthProps> = ({ onForgotPassword }) => {
             <div className="absolute bottom-[5%] right-[5%] w-[45%] h-[45%] bg-electric-blue/40 blur-[150px] rounded-full animate-breathe" style={{ animationDelay: '-4s' }} />
         </div>
 
-        <div className="w-full max-w-md bg-light-charcoal/80 backdrop-blur-xl p-8 rounded-3xl border border-white/10 shadow-2xl animate-in fade-in zoom-in duration-500 relative z-10">
-          <div className="text-center mb-8">
-            <img
-              src={currentTheme.src}
-              alt={isZh ? '怪兽吉祥物' : 'Monster mascot'}
-              className="w-[144px] h-[144px] mx-auto mb-2 object-contain"
-            />
+        <div className="w-full max-w-md bg-light-charcoal/80 backdrop-blur-xl p-8 [@media(max-height:820px)]:p-5 rounded-3xl border border-white/10 shadow-2xl animate-in fade-in zoom-in duration-500 relative z-10">
+          <DailyCompanion pose="welcome" size={144} className="daily-companion--corner" />
+          <div className="text-center mb-8 [@media(max-height:820px)]:mb-4">
             <h1 className="font-headline text-4xl text-white tracking-tight"><HoverTranslationText text="VOCAB MONSTER" translation="词汇怪兽" /></h1>
             <p className="font-mono text-xs text-text-dark uppercase tracking-widest mt-2"><HoverTranslationText text="Learn & practise like a monster" translation="像怪兽一样学习与练习" /></p>
           </div>
 
-          <form onSubmit={handleAuth} className="space-y-6">
+          <form onSubmit={handleAuth} className="space-y-6 [@media(max-height:820px)]:space-y-3">
             <div>
               <label className="block text-xs font-mono text-text-dark mb-2 uppercase"><HoverTranslationText text="Email" translation="邮箱" /></label>
               <input
@@ -364,7 +343,7 @@ export const Auth: React.FC<AuthProps> = ({ onForgotPassword }) => {
           </button>
         </form>
 
-        <div className="mt-6 flex items-center gap-4">
+        <div className="mt-6 [@media(max-height:820px)]:mt-3 flex items-center gap-4">
           <div className="flex-1 h-[1px] bg-mid-charcoal" />
           <span className="text-[10px] font-mono text-text-dark uppercase">{t.authOrDivider}</span>
           <div className="flex-1 h-[1px] bg-mid-charcoal" />
@@ -372,7 +351,7 @@ export const Auth: React.FC<AuthProps> = ({ onForgotPassword }) => {
 
         <button
           onClick={handleGoogleLogin}
-          className="mt-6 w-full py-4 bg-white/5 border border-white/10 text-white font-headline text-lg rounded-xl hover:bg-white/10 transition-all flex items-center justify-center gap-3"
+          className="mt-6 [@media(max-height:820px)]:mt-3 w-full py-4 bg-white/5 border border-white/10 text-white font-headline text-lg rounded-xl hover:bg-white/10 transition-all flex items-center justify-center gap-3"
         >
           <svg className="w-5 h-5" viewBox="0 0 24 24">
             <path
@@ -407,7 +386,7 @@ export const Auth: React.FC<AuthProps> = ({ onForgotPassword }) => {
           {t.continueWithWatcha}
         </button>
 
-        <div className="mt-6 text-center">
+        <div className="mt-6 [@media(max-height:820px)]:mt-3 text-center">
           <button
             onClick={() => { setMode(mode === 'LOGIN' ? 'SIGNUP' : 'LOGIN'); setMsg(''); setMsgType('info'); }}
             className="text-xs font-mono text-text-dark hover:text-electric-blue underline uppercase"

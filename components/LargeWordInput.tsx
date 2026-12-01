@@ -16,6 +16,9 @@ interface LargeWordInputProps {
   theme?: 'default' | 'review';
   maxWidth?: string;
   fitToContent?: boolean;
+  /** Keep the typing field and its corner in place as the learner enters text. */
+  fillWidth?: boolean;
+  fieldCorner?: React.ReactNode;
   showProcessingOverlay?: boolean;
   processingLabel?: string;
   processingStep?: number;
@@ -47,6 +50,8 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
   theme = 'default',
   maxWidth = 'calc(100vw - 6rem)',
   fitToContent = false,
+  fillWidth = false,
+  fieldCorner,
   showProcessingOverlay = false,
   processingLabel,
   processingStep,
@@ -69,6 +74,7 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
   const composing = useRef(false);
   const [selectionPosition, setSelectionPosition] = useState<number | null>(null);
   const embedded = variant === 'embedded';
+  const fieldWidth = fillWidth ? '100%' : inputWidth;
   const assignInputRef = useCallback((node: HTMLInputElement | null) => {
     inputRef.current = node;
     if (typeof externalInputRef === 'function') externalInputRef(node);
@@ -86,12 +92,12 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
 
   // Adaptive width calculation: only grows if word exceeds MIN_WIDTH
   useEffect(() => {
-    if (!embedded && spanRef.current) {
+    if (!embedded && !fillWidth && spanRef.current) {
       const measuredWidth = spanRef.current.offsetWidth;
       const calculated = measuredWidth + PADDING;
       setInputWidth(`${Math.max(MIN_WIDTH, calculated)}px`);
     }
-  }, [value, placeholder, embedded]);
+  }, [value, placeholder, embedded, fillWidth]);
 
   // Robust focus management: Always keep the input focused
   const keepFocus = () => {
@@ -157,16 +163,17 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
         }
       `}</style>
       {/* Hidden element to measure text width for adaptive resizing */}
-      <span 
+      {!fillWidth && <span
         ref={spanRef}
         className={embedded ? 'lwi-measure' : "invisible absolute font-serif text-6xl md:text-9xl tracking-[0.04em] whitespace-pre pointer-events-none"}
         aria-hidden="true"
       >
         {value || placeholder || ''}
-      </span>
+      </span>}
 
-      <div className={embedded ? 'lwi-frame' : "relative max-w-full flex justify-center h-full items-center transition-[width,max-width] duration-300 ease-out"}>
-        <div className={embedded ? 'lwi-field' : "relative w-fit max-w-full"}>
+      <div className={embedded ? 'lwi-frame' : `relative max-w-full flex justify-center h-full items-center transition-[width,max-width] duration-300 ease-out ${fillWidth ? 'w-full' : ''}`}>
+        <div className={embedded ? 'lwi-field' : `relative max-w-full ${fillWidth ? 'w-full' : 'w-fit'}`}>
+          {fieldCorner}
           <input
             ref={assignInputRef}
             id={id}
@@ -194,10 +201,10 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
             placeholder={placeholder}
             readOnly={disabled}
             spellCheck="false"
-            style={embedded ? undefined : { width: inputWidth, maxWidth }}
-            className={embedded ? `lwi-input font-serif lwi-status-${status}` : `bg-transparent border-b-4 outline-none py-8 text-center font-serif text-6xl md:text-9xl tracking-[0.04em] transition-[width,color,border-color,filter,transform] duration-300 ease-out placeholder:text-mid-charcoal/30 focus:ring-0 ${
+            style={embedded ? undefined : { width: fieldWidth, maxWidth }}
+            className={embedded ? `lwi-input font-serif lwi-status-${status}` : `bg-transparent border-b-4 outline-none py-8 text-center font-serif text-6xl md:text-9xl tracking-[0.04em] transition-[width,color,border-color,filter,transform] duration-300 ease-out focus:ring-0 ${fillWidth ? 'placeholder:text-[clamp(2.75rem,5vw,5.5rem)] placeholder:text-[#888ba5] placeholder-shown:text-ellipsis' : 'placeholder:text-mid-charcoal/30'} ${
               status === 'correct' 
-                ? 'status-correct scale-105' 
+                ? `status-correct ${fillWidth ? '' : 'scale-105'}`
                 : status === 'wrong' 
                 ? 'status-wrong animate-shake' 
                 : theme === 'review'
@@ -258,7 +265,7 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
               className={embedded ? 'lwi-positions' : 'flex gap-2 md:gap-4 px-4'}
               style={embedded
                 ? { maxWidth: `${Math.max(220, positionCount * 38)}px` }
-                : { width: inputWidth, maxWidth: maxWidth === 'calc(100vw - 6rem)' ? 'calc(100vw - 4rem)' : maxWidth }}
+                : { width: fieldWidth, maxWidth: maxWidth === 'calc(100vw - 6rem)' ? 'calc(100vw - 4rem)' : maxWidth }}
             >
               {Array.from({ length: positionCount }, (_, i) => {
                 const isInputReady = enteredLetters.length > i;
