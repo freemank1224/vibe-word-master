@@ -22,6 +22,8 @@ import { LargeWordInput } from './components/LargeWordInput';
 import { CalendarView } from './components/CalendarView';
 import { Confetti } from './components/Confetti';
 import { MeaningFlipCard } from './components/MeaningFlipCard';
+import { ManualMeaningDialog } from './components/ManualMeaningDialog';
+import { manualMeaningDrafts, resolveManualMeanings, type ManualMeaningDraft } from './services/manualWordMeanings';
 import { adaptiveWordSelector } from './services/adaptiveWordSelector';
 import { persistLearningAttempt, recordLearningRound, overlayLearningProgress, type LearningResult } from './services/learningRecordStore';
 import { syncPendingLearningProgress } from './services/learningProgressSync';
@@ -1306,45 +1308,50 @@ const App: React.FC = () => {
       console.error("❌ Failed to save session to cloud:", e);
 
       // 💾 保存到本地备份（离线优先模式）
-      const sessionId = editingSessionId || `local_${Date.now()}`;
+      const sessionId = editingSessionId || crypto.randomUUID();
+      const existingSession = sessions.find(item => item.id === sessionId);
       const sessionData: InputSession = {
+        ...existingSession,
         id: sessionId,
         timestamp: Date.now(),
         wordCount: wordList.length,
         targetCount: wordList.length,
         deleted: false,
-        libraryTag: 'Custom'
+        libraryTag: existingSession?.libraryTag || 'Custom'
       };
 
       // 准备单词数据（不包含 base64 图片，避免 localStorage 超限）
-      const wordsData: WordEntry[] = wordList.map((w, idx) => {
+      const wordsData: WordEntry[] = wordList.map(w => {
         const existingWord = w.id ? words.find(ow => ow.id === w.id) : undefined;
         return {
-          id: w.id || `${sessionId}_word_${idx}`,
+          ...existingWord,
+          id: w.id || crypto.randomUUID(),
           text: w.text,
           timestamp: existingWord?.timestamp || Date.now(),
           sessionId: sessionId,
           correct: existingWord?.correct || false,
           tested: existingWord?.tested || false,
-          image_path: undefined, // 不存储本地图片到 localStorage
+          // Keep stored image references, without backing up any inline image.
           image_url: undefined,
           error_count: existingWord?.error_count || 0,
           best_time_ms: existingWord?.best_time_ms || null,
           last_tested: existingWord?.last_tested || null,
           phonetic: existingWord?.phonetic || null,
           audio_url: existingWord?.audio_url || null,
+          language: w.language || existingWord?.language || 'en',
           definition_cn: w.definition_cn || existingWord?.definition_cn || null,
           definition_en: w.definition_en || existingWord?.definition_en || null,
           meaning_options: w.meaning_options || existingWord?.meaning_options || [],
           selected_meaning_key: w.selected_meaning_key || existingWord?.selected_meaning_key || null,
           deleted: false,
-          tags: ['Custom']
+          tags: existingWord?.tags ?? [sessionData.libraryTag || 'Custom']
         };
       });
 
       // 保存到本地
   const savedLocally = await saveSessionToLocal(sessionData, wordsData, 'pending', session.user.id);
 
+      if (authUserIdRef.current !== session.user.id) return;
       if (!savedLocally) {
         showLocalizedNotification("Local storage is full and the offline backup failed. Keep this page open, free some storage, and save again.", "❌ 当前设备本地存储已满，离线备份失败。请先不要离开此页面，清理设备存储后重试保存。", 'error');
         return;
@@ -1361,9 +1368,21 @@ const App: React.FC = () => {
       });
 
       setWords(prev => {
+        const savedById = new Map(wordsData.map(word => [word.id, word]));
         const existingIds = new Set(prev.filter(w => w.sessionId === sessionId).map(w => w.id));
         const newWords = wordsData.filter(w => !existingIds.has(w.id));
-        return [...prev, ...newWords];
+        const previousWords = prev.map(word => {
+          const saved = savedById.get(word.id);
+          if (!saved || word.sessionId !== sessionId) return word;
+          return {
+            ...word,
+            definition_cn: saved.definition_cn,
+            definition_en: saved.definition_en,
+            meaning_options: saved.meaning_options,
+            selected_meaning_key: saved.selected_meaning_key,
+          };
+        });
+        return [...previousWords, ...newWords];
       });
 
       setMode('DASHBOARD');
@@ -4137,10 +4156,10 @@ const InputMode: React.FC<{
   const [inputStatus, setInputStatus] = useState<'idle' | 'correct' | 'wrong'>('idle');
   const [pendingMeaningSelection, setPendingMeaningSelection] = useState<{
     text: string;
-    partOfSpeech: string;
-    meaningZh: string;
+    initialDrafts: ManualMeaningDraft[];
     editingTempId?: string;
   } | null>(null);
+  const meaningEditButtonRef = useRef<HTMLButtonElement>(null);
 
   // Word-family drill. When the user enters an inflected form (went/shoes/...),
   // `familySuggestion` holds the prompt banner data (user picks one of three).
@@ -4281,49 +4300,39 @@ const InputMode: React.FC<{
     return newWordsCount > 0 || deletedCount > 0 || meaningsChanged;
   };
 
-  const confirmMeaningSelection = () => {
+  const closeMeaningEditor = () => {
+    setPendingMeaningSelection(null);
+    const editButton = meaningEditButtonRef.current;
+    meaningEditButtonRef.current = null;
+    if (editButton) requestAnimationFrame(() => editButton.focus());
+  };
+
+  const confirmMeaningSelection = (drafts: ManualMeaningDraft[]) => {
     if (!pendingMeaningSelection) return;
+    const { text, editingTempId } = pendingMeaningSelection;
+    const editingWord = editingTempId ? currentWords.find(word => word.tempId === editingTempId) : undefined;
+    if (editingTempId && !editingWord) return;
+    const meanings = resolveManualMeanings(drafts, editingWord);
+    if (!meanings) return;
 
-    const meaningZh = normalizeChineseMeaning(pendingMeaningSelection.meaningZh);
-    const partOfSpeech = pendingMeaningSelection.partOfSpeech;
-    if (!partOfSpeech || !meaningZh) return;
-    const selectedOption: WordMeaningOption = {
-      key: `${partOfSpeech.toLowerCase()}::${meaningZh.toLowerCase()}`,
-      meaningZh,
-      partOfSpeech,
-      sourceProvider: 'user',
-    };
-
-    if (pendingMeaningSelection.editingTempId) {
-      const tempId = pendingMeaningSelection.editingTempId;
-      setCurrentWords(prev => prev.map(word => {
-        if (word.tempId !== tempId) return word;
-        const existingOption = word.meaning_options?.find(option => option.key === selectedOption.key && option.meaningZh.trim() === meaningZh);
-        return {
-          ...word,
-          definition_cn: meaningZh,
-          meaning_options: [...(word.meaning_options || []).filter(option => option.key !== selectedOption.key), { ...existingOption, ...selectedOption }],
-          selected_meaning_key: selectedOption.key,
-        };
-      }));
-      setPendingMeaningSelection(null);
+    if (editingWord) {
+      setCurrentWords(prev => prev.map(word => word.tempId === editingWord.tempId ? { ...word, ...meanings } : word));
+      closeMeaningEditor();
       return;
     }
 
     const newEntry = createEditableWord({
-      text: pendingMeaningSelection.text,
+      text,
       imageBase64: undefined,
       hasImage: false,
       imageGenerating: true,
-      definition_cn: meaningZh,
-      meaning_options: [selectedOption],
-      selected_meaning_key: selectedOption.key,
+      ...meanings,
       language: 'en',
     });
 
     setCurrentWords(prev => [...prev, newEntry]);
-    triggerDraftImageGeneration(newEntry.tempId, pendingMeaningSelection.text, 'en');
-    setPendingMeaningSelection(null);
+    triggerDraftImageGeneration(newEntry.tempId, text, 'en');
+    closeMeaningEditor();
     setTargetWord(null);
     setTargetDefinitionCn(null);
     setTargetDefinitionEn(null);
@@ -4530,7 +4539,7 @@ const InputMode: React.FC<{
   };
 
   const finishAddingWord = (text: string) => {
-    setPendingMeaningSelection({ text, partOfSpeech: '', meaningZh: '' });
+    setPendingMeaningSelection({ text, initialDrafts: manualMeaningDrafts() });
     setTargetWord(null);
     setTargetDefinitionCn(null);
     setTargetDefinitionEn(null);
@@ -5066,12 +5075,8 @@ const InputMode: React.FC<{
                         type="button"
                         onClick={(event) => {
                           event.stopPropagation();
-                          const selected = w.meaning_options?.find(option => option.key === w.selected_meaning_key);
-                          const rawPart = selected?.partOfSpeech || '';
-                          const partMap: Record<string, string> = { noun: 'n.', verb: 'v.', adjective: 'adj.', adverb: 'adv.', pronoun: 'pron.', preposition: 'prep.', conjunction: 'conj.', interjection: 'int.', article: 'art.', determiner: 'det.', auxiliary: 'aux.', phrase: 'phr.' };
-                          const part = partMap[rawPart.toLowerCase()] || rawPart;
-                          const savedMeaning = normalizeChineseMeaning(selected?.meaningZh) || normalizeChineseMeaning(w.definition_cn) || '';
-                          setPendingMeaningSelection({ text: w.text, editingTempId: w.tempId, partOfSpeech: part, meaningZh: savedMeaning });
+                          meaningEditButtonRef.current = event.currentTarget;
+                          setPendingMeaningSelection({ text: w.text, editingTempId: w.tempId, initialDrafts: manualMeaningDrafts(w) });
                         }}
                         onKeyDown={event => event.stopPropagation()}
                         className="ml-1 w-8 h-8 rounded-lg flex items-center justify-center text-text-dark hover:bg-electric-blue hover:text-charcoal transition-colors"
@@ -5110,74 +5115,12 @@ const InputMode: React.FC<{
       </div>
 
       {pendingMeaningSelection && (
-        <div className="fixed inset-0 z-[85] flex items-center justify-center bg-black/80 px-6 backdrop-blur-sm animate-in fade-in duration-300">
-          <form
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="manual-meaning-title"
-            onSubmit={(event) => { event.preventDefault(); confirmMeaningSelection(); }}
-            className="w-full max-w-2xl rounded-[28px] border border-amber-300/25 bg-[#121419]/95 p-6 shadow-[0_0_50px_rgba(251,191,36,0.12)]"
-          >
-            <div className="border-b border-white/10 pb-4">
-              <p className="font-mono text-[11px] uppercase tracking-[0.35em] text-amber-300/80">{tr('Add a meaning', '填写释义')}</p>
-              <h3 id="manual-meaning-title" className="mt-2 font-headline text-2xl text-white">{tr(`Add a Chinese meaning for ${pendingMeaningSelection.text}`, `为 ${pendingMeaningSelection.text} 填写中文释义`)}</h3>
-              <p className="mt-2 text-sm text-text-light">{tr('Choose the part of speech and enter the Chinese meaning to show on the card.', '选择词性并输入中文释义，保存后会显示在单词卡片上。')}</p>
-            </div>
-            <div className="mt-5 space-y-5">
-              <label className="block text-sm font-semibold text-text-light">
-                {tr('Part of speech', '词性')}
-                <select
-                  required
-                  autoFocus
-                  value={pendingMeaningSelection.partOfSpeech}
-                  onChange={event => setPendingMeaningSelection(prev => prev ? { ...prev, partOfSpeech: event.target.value } : prev)}
-                  className="mt-2 block w-full rounded-xl border border-white/20 bg-[#1c2028] px-4 py-3 text-white focus:border-electric-blue focus:ring-electric-blue"
-                >
-                  <option value="">{tr('Choose a part of speech', '请选择词性')}</option>
-                  <option value="n.">{tr('Noun', '名词')} (n.)</option>
-                  <option value="v.">{tr('Verb', '动词')} (v.)</option>
-                  <option value="adj.">{tr('Adjective', '形容词')} (adj.)</option>
-                  <option value="adv.">{tr('Adverb', '副词')} (adv.)</option>
-                  <option value="pron.">{tr('Pronoun', '代词')} (pron.)</option>
-                  <option value="prep.">{tr('Preposition', '介词')} (prep.)</option>
-                  <option value="conj.">{tr('Conjunction', '连词')} (conj.)</option>
-                  <option value="int.">{tr('Interjection', '感叹词')} (int.)</option>
-                  <option value="art.">{tr('Article', '冠词')} (art.)</option>
-                  <option value="det.">{tr('Determiner', '限定词')} (det.)</option>
-                  <option value="aux.">{tr('Auxiliary verb', '助动词')} (aux.)</option>
-                  <option value="phr.">{tr('Phrase', '短语')} (phr.)</option>
-                  <option value="other">{tr('Other', '其他')}</option>
-                </select>
-              </label>
-              <label className="block text-sm font-semibold text-text-light">
-                {tr('Chinese meaning', '中文释义')}
-                <input
-                  required
-                  value={pendingMeaningSelection.meaningZh}
-                  onChange={event => setPendingMeaningSelection(prev => prev ? { ...prev, meaningZh: event.target.value } : prev)}
-                  onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }}
-                  placeholder={tr('Type the Chinese meaning', '请输入中文释义')}
-                  className="mt-2 block w-full rounded-xl border border-white/20 bg-[#1c2028] px-4 py-3 text-white placeholder:text-text-dark focus:border-electric-blue focus:ring-electric-blue"
-                />
-              </label>
-              {pendingMeaningSelection.meaningZh.trim() && !normalizeChineseMeaning(pendingMeaningSelection.meaningZh) && (
-                <p role="alert" className="text-sm text-amber-300">{tr('Please enter a Chinese meaning.', '请输入包含中文的释义。')}</p>
-              )}
-            </div>
-            <div className="mt-6 flex items-center justify-end gap-3 border-t border-white/10 pt-4">
-              {pendingMeaningSelection.editingTempId && (
-                <button type="button" onClick={() => setPendingMeaningSelection(null)} className="rounded-xl border border-white/20 px-5 py-3 text-sm text-text-light hover:bg-white/10">{tr('Cancel', '取消')}</button>
-              )}
-              <button
-                type="submit"
-                disabled={!pendingMeaningSelection.partOfSpeech || !normalizeChineseMeaning(pendingMeaningSelection.meaningZh)}
-                className="rounded-xl bg-amber-300 px-5 py-3 font-mono text-sm font-bold uppercase tracking-[0.2em] text-[#111318] transition-all hover:bg-amber-200 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {tr('Save meaning', '保存释义')}
-              </button>
-            </div>
-          </form>
-        </div>
+        <ManualMeaningDialog
+          word={pendingMeaningSelection.text}
+          initialDrafts={pendingMeaningSelection.initialDrafts}
+          onConfirm={confirmMeaningSelection}
+          onCancel={pendingMeaningSelection.editingTempId ? closeMeaningEditor : undefined}
+        />
       )}
 
       {/* Word Delete Confirmation Modal */}

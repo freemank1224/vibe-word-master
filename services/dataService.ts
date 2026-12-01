@@ -42,8 +42,9 @@ const executeWordsMutationWithCompatibility = async <T>(
   primary: () => Promise<{ data?: T; error?: any }>,
   fallback: () => Promise<{ data?: T; error?: any }>,
   context: string,
+  requiresMeaningOptions = false,
 ): Promise<{ data?: T; error?: any }> => {
-  if (wordsMeaningFieldsSupported === false) {
+  if (!requiresMeaningOptions && wordsMeaningFieldsSupported === false) {
     return fallback();
   }
 
@@ -57,8 +58,11 @@ const executeWordsMutationWithCompatibility = async <T>(
     return result;
   }
 
-  console.warn(`[dataService] ${context}: words table missing meaning columns, retrying without new fields.`);
   wordsMeaningFieldsSupported = false;
+  // Old schemas can store a single definition, but dropping the options
+  // would silently discard the extra pages. Let the caller keep its backup.
+  if (requiresMeaningOptions) return result;
+  console.warn(`[dataService] ${context}: words table missing meaning columns, retrying without new fields.`);
   return fallback();
 };
 
@@ -629,7 +633,8 @@ export const saveSessionData = async (
         .from('words')
         .insert(wordsPayload.map(stripMeaningFields))
         .select(),
-      'saveSessionData.insert'
+      'saveSessionData.insert',
+      wordsPayload.some(word => word.meaning_options.length > 1),
     );
 
     if (wordsError) {
@@ -742,7 +747,8 @@ export const modifySession = async (
               .from('words')
               .insert(wordsPayload.map(stripMeaningFields))
               .select(),
-            'modifySession.insert'
+            'modifySession.insert',
+            wordsPayload.some(word => word.meaning_options.length > 1),
           );
                 
             if (insError) {
@@ -786,7 +792,8 @@ export const modifySession = async (
                 .update(stripMeaningFields(updates))
                 .eq('id', w.id)
                 .eq('user_id', userId),
-              'modifySession.update'
+              'modifySession.update',
+              (w.meaning_options?.length ?? 0) > 1,
             );
 
             if (upError) {
@@ -1317,7 +1324,8 @@ export const updateWordMetadata = async (wordId: string, updates: {
       .from('words')
       .update(stripMeaningFields(updates))
       .eq('id', wordId).eq('user_id', user.id).select('id'),
-    'updateWordMetadata'
+    'updateWordMetadata',
+    (updates.meaning_options?.length ?? 0) > 1,
   );
     
   if (error || !data?.length) throw new Error(error?.message || '单词信息未保存，可能已删除或账号发生变化。');
