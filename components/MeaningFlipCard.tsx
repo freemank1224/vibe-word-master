@@ -4,7 +4,7 @@ import type { WordMeaningOption } from '../types';
 import { useLanguage } from '../contexts/LanguageContext';
 import { normalizeChineseMeaning } from '../utils/chineseMeaning';
 import { chineseWordMeaning } from '../utils/wordMeaningLocale';
-import { playCompanionSound } from '../utils/companionSound';
+import { playCompanionSound, playInteractionSound } from '../utils/companionSound';
 import { DailyCompanion } from './DailyCompanion';
 import './MeaningFlipCard.css';
 
@@ -156,6 +156,7 @@ export const MeaningFlipCard: React.FC<MeaningFlipCardProps> = ({
 
   return (
     <div
+      data-ui-sound="off"
       ref={cardRef}
       role="button"
       tabIndex={disabled ? -1 : 0}
@@ -167,6 +168,7 @@ export const MeaningFlipCard: React.FC<MeaningFlipCardProps> = ({
         if (disabled) return;
         if (event.key === 'Escape' && isMeaningOverlayOpen) {
           event.stopPropagation();
+          playInteractionSound('press');
           closeMeaningOverlay();
           return;
         }

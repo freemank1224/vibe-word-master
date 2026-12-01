@@ -1,3 +1,4 @@
+import { playInteractionSound } from '../utils/companionSound';
 import { DailyCompanion } from './DailyCompanion';
 import React, { useEffect, useRef, useState } from 'react';
 import type { InputSession, WordEntry } from '../types';
@@ -317,7 +318,7 @@ export default function WordOrbitGameMode({ allWords, sessions, onComplete, onCa
   const clue = question ? wordOrbitClue(question, language) : '';
   const loadErrorMessage = t('词库准备失败，请重试。', 'Could not prepare your words. Please try again.');
 
-  return <main className={`word-orbit ${playing ? 'or-compact' : ''}`} data-phase={view.phase} lang={language === 'zh' ? 'zh-CN' : 'en'} style={{ '--or-stage-height': `${stageHeight}px` } as React.CSSProperties} aria-label={t('星词漫游', 'Word Orbit')}>
+  return <main data-ui-sound-muted={!soundEnabled || undefined} className={`word-orbit ${playing ? 'or-compact' : ''}`} data-phase={view.phase} lang={language === 'zh' ? 'zh-CN' : 'en'} style={{ '--or-stage-height': `${stageHeight}px` } as React.CSSProperties} aria-label={t('星词漫游', 'Word Orbit')}>
     <header className="or-header"><div><span className="or-kicker">{t('词汇星球', 'WORD ORBIT')}</span><h1>{t('星词漫游', 'Word Orbit')} <span>{t('练习模式', 'Practice mode')}</span></h1></div><button type="button" className="or-quiet" onClick={leaveRound} disabled={savePending}>{t('返回', 'Back')}</button></header>
     <div className="or-hud"><div><span>{t('剩余时间', 'Time left')}</span><strong ref={time}>01:30</strong></div><div><span>{t('探索距离', 'Distance')}</span><strong ref={distance}>{t('0 米', '0 m')}</strong></div><div><span>{t('连续越障', 'Combo')}</span><strong>{view.combo}</strong></div><button className="or-quiet" type="button" disabled={view.phase === 'ready' || view.phase === 'finished'} onClick={() => view.phase === 'paused' ? runtime.current?.resume() : runtime.current?.pause()}>{view.phase === 'paused' ? t('继续', 'Resume') : t('暂停', 'Pause')}</button></div>
     <div className="or-world">
@@ -342,7 +343,7 @@ export default function WordOrbitGameMode({ allWords, sessions, onComplete, onCa
         onChange={event => { if (game.current.phase !== 'playing') return; const next = { ...game.current, input: event.target.value, invalid: false }; game.current = next; setView(next); }}
         onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
         onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); if (!event.repeat && !event.nativeEvent.isComposing && event.keyCode !== 229) act(state => submitWordOrbit(state)); } }} />
-        <button type="button" className="or-main" disabled={!playing} onClick={() => act(state => submitWordOrbit(state))}>{isZh ? terrain.verb : terrain.verbEn} <span aria-hidden="true">↵</span></button></div>
+        <button data-ui-sound="off" type="button" className="or-main" disabled={!playing} onClick={() => act(state => submitWordOrbit(state))}>{isZh ? terrain.verb : terrain.verbEn} <span aria-hidden="true">↵</span></button></div>
       <div className="or-feedback-row"><p id="word-orbit-feedback" role="status" aria-live="polite" data-error={view.invalid}>{formatOrbitMessage(view.feedback, language)}</p><div className="or-assists"><button className="or-quiet" type="button" disabled={!playing || view.hintUsed} onClick={() => act(state => ({ state: hintWordOrbit(state), effects: [] }))}>{t('首字母', 'First letter')}</button><button className="or-quiet" type="button" disabled={!playing} onClick={() => act(state => ({ state: skipWordOrbit(state), effects: [] }))}>{t('绕行', 'Skip')}</button></div></div>
     </section> : <section className="or-result" aria-label={t('本轮结果', 'Run results')}>
       <div className="or-result-heading">
@@ -359,6 +360,6 @@ export default function WordOrbitGameMode({ allWords, sessions, onComplete, onCa
         <button className="or-quiet" disabled={savePending} onClick={leaveRound}>{t('返回词库', 'Back to words')}</button>
       </>}</div>
     </section>}
-    <footer className="or-footer"><span>{t('按复习优先级选词 · 90 秒探索', 'Review-priority words · 90-second exploration')}</span><div><button className="or-quiet" type="button" aria-pressed={soundEnabled} onClick={() => setSoundEnabled(value => !value)}>{t('音效：', 'Sound: ')}{soundEnabled ? t('开', 'On') : t('关', 'Off')}</button><button className="or-quiet" type="button" aria-pressed={lightMotion} onClick={() => setLightMotion(value => !value)}>{t('轻动态：', 'Reduced motion: ')}{lightMotion ? t('开', 'On') : t('关', 'Off')}</button></div></footer>
+    <footer className="or-footer"><span>{t('按复习优先级选词 · 90 秒探索', 'Review-priority words · 90-second exploration')}</span><div><button data-ui-sound="off" className="or-quiet" type="button" aria-pressed={soundEnabled} onClick={() => { if (!soundEnabled) playInteractionSound('select'); setSoundEnabled(!soundEnabled); }}>{t('音效：', 'Sound: ')}{soundEnabled ? t('开', 'On') : t('关', 'Off')}</button><button className="or-quiet" type="button" aria-pressed={lightMotion} onClick={() => setLightMotion(value => !value)}>{t('轻动态：', 'Reduced motion: ')}{lightMotion ? t('开', 'On') : t('关', 'Off')}</button></div></footer>
   </main>;
 }

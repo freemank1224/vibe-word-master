@@ -1,3 +1,4 @@
+import { playInteractionSound } from '../utils/companionSound';
 import { DailyCompanion } from './DailyCompanion';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { preloadWordAudio, playWordPronunciation, stopCurrentAudio } from '../services/pronunciationService';
@@ -249,7 +250,7 @@ const PuzzleGameMode: React.FC<PuzzleGameModeProps> = ({ allWords, sessions, onC
     const enabled = !soundEnabled;
     setSoundEnabled(enabled);
     try { localStorage.setItem('vibe_puzzle_sound', String(enabled)); } catch { /* Preference remains valid for this visit. */ }
-    if (enabled) unlockPuzzleFeedbackAudio(); else stopPuzzleFeedbackAudio();
+    if (enabled) { unlockPuzzleFeedbackAudio(); playInteractionSound('select'); } else stopPuzzleFeedbackAudio();
     if (phaseRef.current === 'PLAYING' && !pausedRef.current) focusInput();
   };
 
@@ -321,7 +322,7 @@ const PuzzleGameMode: React.FC<PuzzleGameModeProps> = ({ allWords, sessions, onC
       ? `${getPuzzleDefinition(activeCard.word, language) || t('Use the revealed image', '观察已揭晓的图片')} · ${Array.from(activeCard.word.text).length} ${t('characters', '个字符')}`
       : t('First try +100 · With an image hint +70', '独立拼对 +100 分 · 看图后答对 +70 分');
 
-  return <div ref={surfaceRef} data-puzzle-game data-language={language} data-phase={phase} data-paused={paused} className="puzzle-game">
+  return <div data-ui-sound-muted={!soundEnabled || undefined} ref={surfaceRef} data-puzzle-game data-language={language} data-phase={phase} data-paused={paused} className="puzzle-game">
     <div className="puzzle-shell">
       <header className="puzzle-topbar">
         <div className="puzzle-brand"><p className="puzzle-eyebrow">{t('VOCAB ARCADE / 01', '词汇街机 / 01')}</p><h2>{t('NINE LINES', '九格连线')} <span>{t('Listen & connect', '听音拼写')}</span></h2></div>
@@ -332,7 +333,7 @@ const PuzzleGameMode: React.FC<PuzzleGameModeProps> = ({ allWords, sessions, onC
         </div>
         <div className="puzzle-tools">
           {phase === 'PLAYING' && <button type="button" onClick={paused ? resumeGame : pauseGame}>{paused ? t('Resume', '继续') : t('Pause', '暂停')}</button>}
-          <button type="button" onClick={toggleSound} aria-pressed={soundEnabled} aria-label={soundEnabled ? t('Game sound on', '游戏音效已开启') : t('Game sound off', '游戏音效已关闭')} title={t('Toggle game effects. Word pronunciation stays on.', '仅切换游戏音效，单词发音保持开启')}>{icon('volume_up')}{soundEnabled ? t('Sound on', '音效开') : t('Sound off', '音效关')}</button>
+          <button data-ui-sound="off" type="button" onClick={toggleSound} aria-pressed={soundEnabled} aria-label={soundEnabled ? t('Game sound on', '游戏音效已开启') : t('Game sound off', '游戏音效已关闭')} title={t('Toggle game effects. Word pronunciation stays on.', '仅切换游戏音效，单词发音保持开启')}>{icon('volume_up')}{soundEnabled ? t('Sound on', '音效开') : t('Sound off', '音效关')}</button>
           <button type="button" onClick={exit}>{t('Exit', '退出')}</button>
         </div>
       </header>
@@ -354,7 +355,7 @@ const PuzzleGameMode: React.FC<PuzzleGameModeProps> = ({ allWords, sessions, onC
                 : isActive ? t('Listening · Type on the right', '正在聆听 · 输入右侧') : t('Select · Listen & spell', '点击选格 · 听音拼写');
               const cardImpact = impact?.cardId === card.word.id ? impact : null;
               const tileLabel = t(`Tile ${index + 1}`, `第 ${index + 1} 格`);
-              return <button type="button" key={card.word.id} className="puzzle-card" data-testid={`puzzle-card-${index + 1}`} data-active={isActive} data-solved={card.isSolved} data-revealed={revealed} data-locked={card.isLocked && !card.isSolved} data-skipped={card.skipped} data-charged={charged} data-feedback={cardImpact ? cardImpact.kind === 'wrong' ? 'wrong' : 'correct' : undefined} disabled={phase !== 'PLAYING' || paused || !playable(card)} onClick={() => activateCard(card.word.id)} aria-pressed={isActive} aria-label={`${tileLabel}, ${stateLabel}${phase === 'RESULT' ? `, ${card.word.text}${definition ? `, ${definition}` : ''}` : ''}`} title={phase === 'RESULT' ? [card.word.text, definition, stateLabel].filter(Boolean).join(' · ') : `${tileLabel} · ${t(`${3 - card.attemptsUsed} attempts left`, `剩余 ${3 - card.attemptsUsed} 次机会`)}`}>
+              return <button data-ui-sound="off" type="button" key={card.word.id} className="puzzle-card" data-testid={`puzzle-card-${index + 1}`} data-active={isActive} data-solved={card.isSolved} data-revealed={revealed} data-locked={card.isLocked && !card.isSolved} data-skipped={card.skipped} data-charged={charged} data-feedback={cardImpact ? cardImpact.kind === 'wrong' ? 'wrong' : 'correct' : undefined} disabled={phase !== 'PLAYING' || paused || !playable(card)} onClick={() => activateCard(card.word.id)} aria-pressed={isActive} aria-label={`${tileLabel}, ${stateLabel}${phase === 'RESULT' ? `, ${card.word.text}${definition ? `, ${definition}` : ''}` : ''}`} title={phase === 'RESULT' ? [card.word.text, definition, stateLabel].filter(Boolean).join(' · ') : `${tileLabel} · ${t(`${3 - card.attemptsUsed} attempts left`, `剩余 ${3 - card.attemptsUsed} 次机会`)}`}>
                 {card.imageUrl && <img className="puzzle-card-image" src={card.imageUrl} alt="" />}
                 <span className="puzzle-card-number">{String(index + 1).padStart(2, '0')}</span>
                 <div className="puzzle-card-center" aria-hidden="true">
@@ -399,10 +400,10 @@ const PuzzleGameMode: React.FC<PuzzleGameModeProps> = ({ allWords, sessions, onC
                   if (event.key !== 'Enter') return;
                   if (event.nativeEvent.isComposing || composingRef.current || event.keyCode === 229) return;
                   event.preventDefault(); if (!event.repeat) submitAnswer();
-                }} /><button type="button" disabled={paused || !activeCard} onClick={submitAnswer}>{t('Submit', '提交')}</button></div>
+                }} /><button data-ui-sound="off" type="button" disabled={paused || !activeCard} onClick={submitAnswer}>{t('Submit', '提交')}</button></div>
                 <p id="puzzle-mismatches" className="puzzle-mismatches" title={mismatches.length > 8 ? t(`Positions to check: ${mismatches.map((position) => position + 1).join(', ')}`, `需要检查的位置：${mismatches.map((position) => position + 1).join('、')}`) : undefined}>{mismatchHint}</p>
                 <p id="puzzle-feedback" className="puzzle-feedback" data-kind={impact ? impact.kind === 'wrong' ? 'wrong' : 'correct' : undefined} role="status" aria-live="polite">{feedback?.[language] || t('Listen, then spell. Replay anytime without losing points.', '先听发音，再试着拼写。可以随时重播，不扣分。')}</p>
-                <div className="puzzle-actions"><button type="button" disabled={paused} onClick={() => activeCard && activateCard(activeCard.word.id)}>{icon('volume_up')}{t('Replay', '重播')}</button><button type="button" disabled={paused || activeCard?.hintUsed} onClick={hint}>{icon('lightbulb')}{t('Image hint', '图片提示')}</button><button type="button" disabled={paused} onClick={skip}>{icon('keyboard_double_arrow_right')}{t('Skip', '跳过')}</button></div>
+                <div className="puzzle-actions"><button data-ui-sound="off" type="button" disabled={paused} onClick={() => activeCard && activateCard(activeCard.word.id)}>{icon('volume_up')}{t('Replay', '重播')}</button><button type="button" disabled={paused || activeCard?.hintUsed} onClick={hint}>{icon('lightbulb')}{t('Image hint', '图片提示')}</button><button type="button" disabled={paused} onClick={skip}>{icon('keyboard_double_arrow_right')}{t('Skip', '跳过')}</button></div>
               </section>
               <div className="puzzle-tips"><p><kbd>Enter</kbd> {t('to submit · Correct? Next tile.', '提交，答对自动进入下一格')}</p><p><kbd>Alt</kbd> + <kbd>1–9</kbd> {t('to choose any tile', '自由选格')}</p></div>
               {cards.length === 9 && <div className="puzzle-next-line"><strong>{targets.length ? t(`Tile ${targets.map((i) => i + 1).join(' / ')}. One step closer!`, `第 ${targets.map((i) => i + 1).join(' / ')} 格，再进一步！`) : t('Choose your route. Build a line.', '先选路线，再连成线')}</strong>{targets.length ? t('Solve a purple-bordered tile to earn a line bonus.', '紫色描边的格子，答对即可获得连线奖励。') : t('Try the center first. It connects four possible lines.', '横、竖、对角线皆可。试着先攻下中心格，它连接着四条路线。')}</div>}

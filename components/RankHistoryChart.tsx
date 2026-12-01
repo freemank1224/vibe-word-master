@@ -186,6 +186,7 @@ export const RankHistoryChart: React.FC<RankHistoryChartProps> = ({
                 cy={point.y}
                 r="4"
                 fill="#1e40af"
+                data-ui-hover="on"
                 className="hover:r-6 transition-all cursor-pointer"
               >
                 <title>

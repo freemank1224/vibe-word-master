@@ -110,6 +110,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ stats }) => {
           return (
             <div
               key={d}
+              data-ui-hover={stat && stat.total > 0 ? 'on' : undefined}
               className={`aspect-square rounded-xl border-2 flex flex-col items-center justify-center transition-all duration-300 cursor-default group relative hover:scale-[1.2] hover:z-50 hover:shadow-xl ${getCellColor(stat)} ${dateStr === flashingDate ? 'animate-[pulse_1s_cubic-bezier(0.4,0,0.6,1)_infinite] z-40' : ''}`}
             >
               <span className="text-base font-mono font-bold z-10">{d}</span>

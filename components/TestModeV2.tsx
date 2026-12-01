@@ -1625,12 +1625,14 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
 
                                     <div className="mt-8 flex justify-center gap-4">
                                         <button
+                                            data-ui-sound="off"
                                             onClick={() => playAudio(currentReviewWord)}
                                             className="px-6 py-3 rounded-2xl border border-red-500/20 bg-red-500/10 text-red-200 font-mono text-sm uppercase tracking-wider hover:bg-red-500/20 transition-all"
                                         >
                                             <HoverTranslationText text="Replay Audio" translation="重播发音" />
                                         </button>
                                         <button
+                                            data-ui-sound="off"
                                             onClick={handleReviewDrillSubmit}
                                             disabled={!reviewInputValue.trim()}
                                             className="px-8 py-3 rounded-2xl bg-red-600 text-white font-headline text-lg uppercase tracking-wide hover:bg-red-500 transition-all disabled:opacity-40 shadow-[0_12px_28px_rgba(185,28,28,0.35)]"
@@ -1704,12 +1706,14 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
 
                                     <div className="mt-8 flex justify-center gap-4">
                                         <button
+                                            data-ui-sound="off"
                                             onClick={() => playAudio(currentReviewWord)}
                                             className="px-6 py-3 rounded-2xl border border-red-500/20 bg-red-500/10 text-red-200 font-mono text-sm uppercase tracking-wider hover:bg-red-500/20 transition-all"
                                         >
                                             <HoverTranslationText text="Play Audio" translation="播放发音" />
                                         </button>
                                         <button
+                                            data-ui-sound="off"
                                             onClick={handleReviewInstantCheck}
                                             disabled={!reviewInputValue.trim()}
                                             className="px-8 py-3 rounded-2xl bg-red-600 text-white font-headline text-lg uppercase tracking-wide hover:bg-red-500 transition-all disabled:opacity-40 shadow-[0_12px_28px_rgba(185,28,28,0.35)]"
@@ -1887,6 +1891,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                     </div>
 
                     <button
+                      data-ui-sound="off"
                       onClick={() => playAudio(currentWord)}
                       className={`absolute top-6 right-6 p-4 bg-blue-500 text-black rounded-2xl hover:bg-blue-400 transition-all shadow-xl flex items-center gap-2 group/play ${isPlayingAudio ? 'animate-pulse scale-95' : ''}`}
                       title={isZh ? '重播发音' : 'Replay audio'}
@@ -1976,7 +1981,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
 
                           <div className="h-8 w-[1px] bg-white/5" />
 
-                          <button 
+                          <button data-ui-sound="off"
                               onClick={handleReveal}
                               className="group flex flex-col items-center gap-2 transition-all"
                           >

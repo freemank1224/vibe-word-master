@@ -32,7 +32,7 @@ export const Badge: React.FC<BadgeProps> = ({ achievement, status }) => {
     : undefined;
 
   return (
-    <div className="relative group flex flex-col items-center">
+    <div data-ui-hover="on" className="relative group flex flex-col items-center">
       {isDedication && (
         <style>{`
           @keyframes dedication-breath {

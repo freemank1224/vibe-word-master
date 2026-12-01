@@ -1,3 +1,4 @@
+import { playInteractionSound } from '../../utils/companionSound';
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
 import confetti from 'canvas-confetti';
 
@@ -34,8 +35,8 @@ export function RewardDialog({ label, onClose, children, cue, compact }: RewardD
   }, [compact, cue]);
 
   return (
-    <dialog ref={dialogRef} aria-label={label}
-      onCancel={event => { event.preventDefault(); onClose(); }}
+    <dialog data-ui-sound="backdrop" ref={dialogRef} aria-label={label}
+      onCancel={event => { event.preventDefault(); playInteractionSound('press'); onClose(); }}
       onClick={event => { if (event.target === event.currentTarget) onClose(); }}
       className={`fixed inset-0 m-0 h-full w-full max-h-none max-w-none items-center justify-center overflow-auto border-0 bg-transparent p-4 text-white open:flex ${compact ? 'backdrop:bg-black/40' : 'backdrop:bg-black/80 backdrop:backdrop-blur-sm'}`}>
       {children}

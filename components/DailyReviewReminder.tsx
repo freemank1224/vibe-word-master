@@ -1,3 +1,4 @@
+import { playInteractionSound } from '../utils/companionSound';
 import React, { useEffect, useRef, useState } from 'react';
 import { DailyCompanion } from './DailyCompanion';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -9,7 +10,7 @@ export function ReviewBadge({ count, onClick, anchorRef, disabled = false }: {
   const { isZh } = useLanguage();
   if (count <= 0) return null;
   const label = disabled ? (isZh ? `${count} 个单词待复习，完成当前操作后返回首页查看` : `${count} words due. Finish this activity and return to the dashboard to review.`) : isZh ? `${count} 个单词待复习，查看今日复习` : `${count} words due for review. Open today's review`;
-  return <button ref={anchorRef} type="button" className="review-badge" disabled={disabled} onClick={onClick} aria-label={label} title={label} data-testid="review-badge">
+  return <button data-ui-sound="off" ref={anchorRef} type="button" className="review-badge" disabled={disabled} onClick={onClick} aria-label={label} title={label} data-testid="review-badge">
     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2" strokeLinecap="round" strokeLinejoin="round"/></svg>
     <span>{count}</span>
   </button>;
@@ -45,7 +46,7 @@ export function DailyReviewReminder({ count, anchorRef, onClose, onStart }: {
     const previous = document.activeElement as HTMLElement | null;
     startRef.current?.focus();
     const keydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); dismissRef.current(); }
+      if (event.key === 'Escape' && !closing.current) { event.preventDefault(); playInteractionSound('press'); dismissRef.current(); }
       if (event.key === 'Tab') {
         const buttons = [...(dialogRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
         const first = buttons[0], last = buttons[buttons.length - 1];
@@ -71,7 +72,7 @@ export function DailyReviewReminder({ count, anchorRef, onClose, onStart }: {
   }, [flight]);
 
   return <>
-    <div className={`review-reminder-backdrop ${flight ? 'is-leaving' : ''}`} onClick={() => dismiss()}>
+    <div data-ui-sound="backdrop" className={`review-reminder-backdrop ${flight ? 'is-leaving' : ''}`} onClick={() => dismiss()}>
       <div ref={dialogRef} className="review-reminder" role="dialog" aria-modal="true" aria-labelledby="review-reminder-title" aria-describedby="review-reminder-description" data-testid="daily-review-reminder" onClick={event => event.stopPropagation()}>
         <DailyCompanion className="review-reminder-companion" pose="calendar" size={148} />
         <div className="review-reminder-kicker">{isZh ? '今日复习' : 'YOUR DAILY REVIEW'}</div>

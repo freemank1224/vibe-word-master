@@ -37,7 +37,7 @@ import { fetchSavedDictionaryData, playWordAudio as playWordAudioService, type D
 import { DEFINITION_BACKFILL_INTERVAL_MS, DEFINITION_BACKFILL_RETRY_MS, isSupabaseRateLimited, withDefinitionBackfillPermit } from './services/definitionBackfillPacing';
 import { dictionaryBackfillFilters, missingDictionaryFields, needsDictionaryEnrichment } from './services/testPreparation';
 import { playDing, playBuzzer, playAchievementUnlock } from './utils/audioFeedback';
-import { playCompanionSound } from './utils/companionSound';
+import { playCompanionSound, playInteractionSound } from './utils/companionSound';
 import { cacheGeneratedImageForWord, getCachedImageDataUrl, getCachedImageWordIds } from './services/imageCache';
 import { AchievementsPanel } from './components/Achievements/AchievementsPanel';
 import { calculateAchievements, ACHIEVEMENTS, Achievement } from './services/achievementService';
@@ -106,6 +106,7 @@ const Tooltip: React.FC<TooltipProps> = ({ content, children, className = '' }) 
     return (
         <div
             ref={targetRef}
+            data-ui-hover="on"
             className={`relative inline-block ${className}`}
             onMouseEnter={handleMouseEnter}
             onMouseLeave={() => setIsVisible(false)}
@@ -201,6 +202,12 @@ const normalizeDefinitionBackfillKey = (text: string, language: string = 'en') =
 // Module-level guard: ensures we only auto-claim the daily reward once per
 // login session (prevents double-claim if onAuthStateChange fires repeatedly).
 let _lastDailyClaimUserId: string | null = null;
+
+const activatePanelFromKeyboard = (event: React.KeyboardEvent<HTMLElement>) => {
+  if (event.target !== event.currentTarget || event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return;
+  event.preventDefault();
+  event.currentTarget.click();
+};
 
 const App: React.FC = () => {
   const t = useT();
@@ -444,6 +451,8 @@ const App: React.FC = () => {
           showLocalizedNotification(`Only the administrator ${superAdminEmail} can open this panel.`, `仅超级管理员 ${superAdminEmail} 可打开管理面板`, 'warning');
           return;
         }
+        if (e.repeat) return;
+        playInteractionSound('press');
         setShowAdminConsole(prev => !prev);
       }
 
@@ -455,6 +464,8 @@ const App: React.FC = () => {
           return;
         }
         e.preventDefault();
+        if (e.repeat) return;
+        playInteractionSound('press');
         setShowPronunciationMaintenancePanel(prev => !prev);
       }
     };
@@ -1969,6 +1980,11 @@ const App: React.FC = () => {
             <div className="grid md:grid-cols-2 gap-6 mb-8">
               {/* 云端版本 */}
               <div
+                role="button"
+                data-ui-sound="select"
+                tabIndex={0}
+                aria-pressed={conflictChoice === 'cloud'}
+                onKeyDown={activatePanelFromKeyboard}
                 onClick={() => setConflictChoice('cloud')}
                 className={`cursor-pointer p-6 rounded-2xl border-2 transition-all ${
                   conflictChoice === 'cloud'
@@ -1998,6 +2014,11 @@ const App: React.FC = () => {
 
               {/* 本地版本 */}
               <div
+                role="button"
+                data-ui-sound="select"
+                tabIndex={0}
+                aria-pressed={conflictChoice === 'local'}
+                onKeyDown={activatePanelFromKeyboard}
                 onClick={() => setConflictChoice('local')}
                 className={`cursor-pointer p-6 rounded-2xl border-2 transition-all ${
                   conflictChoice === 'local'
@@ -2103,7 +2124,7 @@ const App: React.FC = () => {
         </div>
 
       <header className="h-16 border-b border-mid-charcoal bg-dark-charcoal/80 backdrop-blur-md fixed top-0 left-0 right-0 z-50 px-6 flex items-center justify-between">
-        <div className="relative flex items-center cursor-pointer" onClick={() => { setMode('DASHBOARD'); setEditingSessionId(null); setTestConfig(null); }}>
+        <div role="button" tabIndex={0} onKeyDown={activatePanelFromKeyboard} className="relative flex items-center cursor-pointer" onClick={() => { setMode('DASHBOARD'); setEditingSessionId(null); setTestConfig(null); }}>
           <img
             src="/monsterImages/home-logo.webp"
             alt="Vocab Monster Logo"
@@ -2123,6 +2144,7 @@ const App: React.FC = () => {
             setReviewReminderOwner(session.user.id);
           }} />
           <div
+            role="button" tabIndex={0} onKeyDown={activatePanelFromKeyboard}
             className="hidden sm:flex items-center gap-2 text-xs font-mono text-text-dark cursor-pointer hover:text-white transition-colors group"
             onClick={() => setShowAccountPanel(true)}
           >
@@ -2627,7 +2649,7 @@ const SessionMatrix: React.FC<{
   return (
     <div className={`grid gap-4 w-full h-full transition-all duration-700 ${gridClass} ${isDraggingSelection ? 'select-none cursor-crosshair' : ''}`}>
       {visibleSessions.map(s => (
-        <div 
+        <div data-ui-sound="pointer"
           key={s.id} 
           onMouseDown={(event) => handleCardMouseDown(event, s.id)}
           onMouseEnter={() => handleCardMouseEnter(s.id)}
@@ -2664,7 +2686,7 @@ const SessionMatrix: React.FC<{
               </div>
             
             <div className="flex justify-between items-end z-10">
-              <div data-no-drag-select="true" className="cursor-pointer" onClick={() => onEdit(s.id)} title={tr("Click to Edit Words", "点击编辑单词")}>
+              <div role="button" tabIndex={0} onKeyDown={activatePanelFromKeyboard} data-no-drag-select="true" className="cursor-pointer" onClick={() => onEdit(s.id)} title={tr("Click to Edit Words", "点击编辑单词")}>
                 <p className={`font-headline text-white group-hover:text-electric-blue leading-none transition-colors ${isHighDensity ? 'text-xl' : 'text-5xl'}`}>
                   {s.wordCount} <span className={`text-text-dark font-body font-normal ${isHighDensity ? 'text-[10px]' : 'text-sm'}`}>{tr("WORDS", "个词")}</span>
                 </p>
@@ -2768,8 +2790,10 @@ const ImagePreviewModal: React.FC<{
   useEffect(() => {
     if (!current || !hasMultiple) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowLeft') navigate(-1);
-      else if (e.key === 'ArrowRight') navigate(1);
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        if (!e.repeat) playInteractionSound('select');
+        navigate(e.key === 'ArrowLeft' ? -1 : 1);
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -2807,6 +2831,7 @@ const ImagePreviewModal: React.FC<{
 
   return (
     <div
+      data-ui-sound="backdrop"
       className="fixed inset-0 z-[220] bg-black/90 backdrop-blur-sm flex items-center justify-center p-4 md:p-8"
       onClick={onClose}
     >
@@ -3044,6 +3069,7 @@ const Dashboard: React.FC<{
 
       {highlightRecentSessions && (
         <div
+          data-ui-sound="backdrop"
           className="fixed inset-0 z-30 bg-black/75 backdrop-blur-[2px] animate-in fade-in duration-300"
           onClick={onDismissRecentSessionsHighlight}
           aria-hidden="true"
@@ -3251,6 +3277,7 @@ const Dashboard: React.FC<{
               <div className={`grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 h-96 overflow-y-auto p-4 custom-scrollbar ${isDraggingListSelection ? 'select-none cursor-crosshair' : ''}`}>
                     {sessions.map(s => (
                   <div
+                    data-ui-sound="pointer"
                     key={s.id}
                     onMouseDown={(event) => handleListCardMouseDown(event, s.id)}
                     onMouseEnter={() => handleListCardMouseEnter(s.id)}
@@ -3264,7 +3291,7 @@ const Dashboard: React.FC<{
                                     onChange={() => onToggleSessionSelect(s.id)}
                                     className="w-4 h-4 rounded border-mid-charcoal text-electric-green bg-dark-charcoal cursor-pointer"
                                 />
-                      <div data-no-drag-select="true" onClick={() => onStartEdit(s.id)} className="cursor-pointer">
+                      <div role="button" tabIndex={0} onKeyDown={activatePanelFromKeyboard} data-no-drag-select="true" onClick={() => onStartEdit(s.id)} className="cursor-pointer">
                                     <p className="text-xs font-mono text-text-dark mb-1">{new Date(s.timestamp).toLocaleDateString(isZh ? 'zh-CN' : 'en-US')}</p>
                                     <p className="font-headline text-2xl text-white group-hover:text-electric-blue">{t.wordsUnit(s.wordCount)}</p>
                                 </div>
@@ -3332,6 +3359,7 @@ const Dashboard: React.FC<{
           </div>
 
           <div
+            role="button" tabIndex={0} onKeyDown={activatePanelFromKeyboard}
             onClick={onOpenLibrary}
             className="bg-light-charcoal py-4 px-6 rounded-2xl border border-mid-charcoal group hover:border-electric-blue cursor-pointer transition-all relative overflow-hidden flex flex-col justify-center min-h-[130px]"
           >
@@ -3892,6 +3920,7 @@ const LibraryMode: React.FC<{
                             
                             return (
                                 <button
+                                    data-ui-sound="pointer"
                                     key={letter}
                                     onMouseDown={() => {
                                         if (!hasWords) return;
@@ -4022,6 +4051,7 @@ const LibraryMode: React.FC<{
                                           const isGenerating = generatingWordIds.has(word.id);
                                             return (
                                                 <div
+                                                    data-ui-sound="select"
                                                     key={word.id}
                                                     onClick={() => toggleSelection(word.id)}
                                                     className={`px-4 py-4 min-h-[70px] rounded-lg border cursor-pointer transition-all flex flex-col justify-center gap-2 group relative overflow-hidden ${
@@ -4060,9 +4090,9 @@ const LibraryMode: React.FC<{
 
                                                     {/* Main Content: Checkbox + Word */}
                                                     <div className="flex items-start gap-3">
-                                                        <div className={`w-4 h-4 rounded-sm border flex items-center justify-center transition-colors flex-shrink-0 ${selectedIds.has(word.id) ? 'bg-electric-blue border-electric-blue' : 'border-text-dark bg-transparent'}`}>
+                                                        <button type="button" role="checkbox" aria-checked={selectedIds.has(word.id)} aria-label={tr(`Select ${word.text}`, `选择 ${word.text}`)} className={`w-4 h-4 rounded-sm border flex items-center justify-center transition-colors flex-shrink-0 ${selectedIds.has(word.id) ? 'bg-electric-blue border-electric-blue' : 'border-text-dark bg-transparent'}`}>
                                                             {selectedIds.has(word.id) && <span className="material-symbols-outlined text-charcoal text-[10px] font-bold">check</span>}
-                                                        </div>
+                                                        </button>
                                                       <div className="min-w-0 flex-1">
                                                         <span className={`block font-mono text-sm truncate ${selectedIds.has(word.id) ? 'text-white' : 'text-text-light'}`}>{word.text}</span>
                                                         <span className={`mt-1 block text-xs leading-relaxed line-clamp-2 ${selectedIds.has(word.id) ? 'text-electric-blue/90' : 'text-text-dark'}`}>
@@ -4074,6 +4104,7 @@ const LibraryMode: React.FC<{
                                                     {/* Status Indicators */}
                                                     <div className="flex items-center justify-between gap-2 flex-wrap">
                                                       <button
+                                                        data-ui-sound="off"
                                                         onClick={(e) => handlePreviewAudio(e, word)}
                                                         className={`w-8 h-8 rounded-full flex items-center justify-center hover:bg-electric-blue hover:text-charcoal transition-colors ${playingPreviewWordId === word.id ? 'text-electric-green animate-pulse' : 'text-text-dark'}`}
                                                         title={tr(`Play pronunciation: ${word.text}`, `播放 ${word.text} 的发音`)}
@@ -4990,6 +5021,7 @@ const InputMode: React.FC<{
                     <HoverTranslationText text="Cancel" translation="取消" />
                   </button>
                   <button 
+                    data-ui-sound="off"
                     onClick={handleManualAdd}
                     className="flex-1 py-3 px-4 rounded-xl bg-electric-purple text-white hover:bg-purple-500 transition-all font-sans font-bold text-sm shadow-lg shadow-purple-900/20"
                   >
@@ -5026,6 +5058,7 @@ const InputMode: React.FC<{
                     <HoverTranslationText text="Cancel" translation="取消" />
                   </button>
                   <button
+                    data-ui-sound="off"
                     onClick={handleManualAdd}
                     className="flex-1 py-3 px-4 rounded-xl bg-amber-500 text-white hover:bg-amber-600 transition-all font-sans font-bold text-sm shadow-lg shadow-amber-900/20"
                   >
@@ -5058,12 +5091,14 @@ const InputMode: React.FC<{
                     <HoverTranslationText text="Cancel" translation="取消" />
                   </button>
                   <button
+                    data-ui-sound="off"
                     onClick={addCurrentOnlyFromFamily}
                     className="flex-1 py-3 px-2 rounded-xl border border-amber-500/50 text-amber-300 hover:bg-amber-500/10 transition-all font-mono text-xs uppercase tracking-widest"
                   >
                     <HoverTranslationText text="Just This" translation="只加当前" />
                   </button>
                   <button
+                    data-ui-sound="off"
                     onClick={startFamilyDrill}
                     className="flex-[1.4] py-3 px-2 rounded-xl bg-amber-500 text-white hover:bg-amber-600 transition-all font-sans font-bold text-sm shadow-lg shadow-amber-900/20"
                   >
@@ -5091,7 +5126,7 @@ const InputMode: React.FC<{
           <span className="material-symbols-outlined text-4xl group-active:scale-90 transition-transform">photo_camera</span>
           <input type="file" ref={fileInputRef} onChange={handlePhotoInput} className="hidden" accept="image/*" />
         </button>
-        <button 
+        <button data-ui-sound="off"
           onClick={handleInputEnter}
           disabled={!inputValue.trim() || isProcessing}
           className="flex h-24 items-center justify-center px-10 bg-mid-charcoal text-white font-headline text-3xl rounded-full hover:bg-electric-blue hover:text-charcoal transition-all disabled:opacity-50 disabled:hover:bg-mid-charcoal disabled:hover:text-white border-2 border-electric-blue"
@@ -5143,7 +5178,7 @@ const InputMode: React.FC<{
                       );
                     })()}
                     <div className="flex items-center gap-2 overflow-hidden flex-1">
-                        <button 
+                        <button data-ui-sound="off"
                             onClick={(event) => {
                               event.stopPropagation();
                               playWordAudio(w.text);
@@ -5162,6 +5197,7 @@ const InputMode: React.FC<{
                         </div>
                     </div>
                     <button
+                        data-ui-sound="off"
                         type="button"
                         onClick={(event) => {
                           event.stopPropagation();
@@ -5225,7 +5261,7 @@ const InputMode: React.FC<{
 
       {/* Word Delete Confirmation Modal */}
       {wordToDelete && (
-        <div 
+        <div data-ui-sound="backdrop"
             className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[80] flex items-center justify-center p-6 animate-in fade-in duration-300"
             onClick={(e) => {
                 console.log("🎯 Backdrop clicked", e.target);
@@ -5500,7 +5536,7 @@ const TestMode: React.FC<{
                  )}
                  
                  <div className="absolute inset-0 flex items-center justify-center">
-                      <button 
+                      <button data-ui-sound="off"
                           onClick={handlePlayAudio}
                           className="p-6 bg-black/40 hover:bg-electric-blue hover:text-charcoal backdrop-blur-sm rounded-full border border-white/20 transition-all transform hover:scale-110 text-white"
                       >
@@ -5537,7 +5573,7 @@ const TestMode: React.FC<{
              </div>
 
              {feedback === 'NONE' && (
-                 <button 
+                 <button data-ui-sound="off"
                     onClick={checkAnswer}
                     disabled={!inputValue.trim()}
                     className="px-12 py-4 bg-electric-blue text-charcoal font-headline text-2xl rounded-xl hover:bg-white transition-all transform active:scale-95 disabled:opacity-50 disabled:transform-none"

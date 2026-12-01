@@ -55,7 +55,7 @@ export function SurfRunReview({ review, isZh, onReplay }: SurfRunReviewProps) {
             <p className="ms-review-meaning" lang="zh-CN">{row.word.meaningZh}</p>
             {row.wrongAnswers.length > 0 && <div className="ms-review-wrong-answers"><span>{t(`错误拼写 ${row.mistakeCount} 次`, `${row.mistakeCount} incorrect ${row.mistakeCount === 1 ? 'submission' : 'submissions'}`)}</span><div>{row.wrongAnswers.map((answer, index) => <code lang="en" key={`${index}:${answer}`}>{answer}</code>)}</div></div>}
           </div>
-          {onReplay && <button className="ms-review-replay" type="button" onClick={() => onReplay(row.word)} aria-label={t(`重听 ${row.word.answer}`, `Listen to ${row.word.answer}`)} title={t('重听单词', 'Listen to word')}><SpeakerIcon/></button>}
+          {onReplay && <button data-ui-sound="off" className="ms-review-replay" type="button" onClick={() => onReplay(row.word)} aria-label={t(`重听 ${row.word.answer}`, `Listen to ${row.word.answer}`)} title={t('重听单词', 'Listen to word')}><SpeakerIcon/></button>}
         </li>)}
       </ol> : <div className="ms-review-empty"><span aria-hidden="true">✓</span><strong>{t('没有错词', 'No mistakes to review')}</strong><p>{review.attemptedCount === 0 ? t('本局还没有提交答案。全部单词仍可在「全部」中查看。', 'No answers were submitted. You can still see the full deck under All.') : t('本局已作答的单词全部一次答对。', 'Every word you attempted was correct on the first try.')}</p><button type="button" onClick={() => setFilter('all')}>{t('查看全部单词', 'View all words')}</button></div>}
     </div>

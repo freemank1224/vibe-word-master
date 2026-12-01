@@ -119,7 +119,7 @@ export const AccountPanel: React.FC<AccountPanelProps> = ({ user, words, session
     <>
       <div className="fixed inset-0 z-[100] flex items-center justify-end">
         {/* 遮罩层 */}
-        <div className="absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity" onClick={onClose}></div>
+        <div data-ui-sound="backdrop" className="absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity" onClick={onClose}></div>
 
         {/* 面板主内容 */}
         <div className="relative h-full w-full max-w-md bg-dark-charcoal border-l border-mid-charcoal shadow-2xl flex flex-col animate-in slide-in-from-right duration-300">

@@ -1033,6 +1033,7 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
             </h2>
             {phase === 'PLAYING' && (
               <button
+                data-ui-sound="off"
                 onClick={replayCurrentWord}
                 title="Replay pronunciation ( ~ )"
                 className={`flex shrink-0 items-center gap-1.5 rounded-xl border border-electric-blue/40 bg-electric-blue/10 px-2.5 py-1 text-electric-blue transition-all hover:border-electric-blue hover:bg-electric-blue/20 ${
@@ -1407,6 +1408,7 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate font-serif text-xl text-white">{word.text}</span>
                     <button
+                      data-ui-sound="off"
                       onClick={() =>
                         void playWordPronunciation(word.text, word.language || 'en', undefined, word.audio_url)
                       }
@@ -1460,6 +1462,7 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
               ) : (
                 collectedCards.map((word) => (
                   <button
+                    data-ui-sound="off"
                     key={word.id}
                     onClick={() =>
                       void playWordPronunciation(word.text, word.language || 'en', undefined, word.audio_url)

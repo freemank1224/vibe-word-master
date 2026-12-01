@@ -1,10 +1,13 @@
+import type { InteractionCue } from './interactionSounds';
+
 export type CompanionSound = 'peek' | 'page' | 'happy' | 'hello' | 'sparkle' | 'rest';
 
 const storageKey = 'vibe_companion_sound';
 const sampleRate = 24000;
 const tau = 2 * Math.PI;
-const durations: Record<CompanionSound, number> = {
+const durations: Record<CompanionSound | InteractionCue, number> = {
   peek: 0.40, page: 0.29, happy: 0.36, hello: 0.41, sparkle: 0.44, rest: 0.32,
+  press: 0.042, select: 0.060, hover: 0.030,
 };
 // Lower, rounder voices for the large sleepy monsters, lighter voices for the smaller ones.
 const voicePitches = [0.80, 0.89, 1.04, 1.11, 0.98, 1.16, 1.07];
@@ -12,8 +15,9 @@ const listeners = new Set<() => void>();
 let enabledInMemory = true;
 let storageUnavailable = false;
 let context: AudioContext | undefined;
-let playing: { source: AudioBufferSourceNode; gain: GainNode } | undefined;
-let requestId = 0;
+type SoundChannel = { requestId: number; playing?: { source: AudioBufferSourceNode; gain: GainNode } };
+const companion: SoundChannel = { requestId: 0 };
+const controls: SoundChannel = { requestId: 0 };
 
 export function companionSoundEnabled(): boolean {
   if (storageUnavailable || typeof window === 'undefined') return enabledInMemory;
@@ -24,10 +28,10 @@ export function companionSoundEnabled(): boolean {
   }
 }
 
-function stopSound() {
-  if (!playing) return;
-  const { source, gain } = playing;
-  playing = undefined;
+function stopSound(channel: SoundChannel) {
+  if (!channel.playing) return;
+  const { source, gain } = channel.playing;
+  channel.playing = undefined;
   const now = source.context.currentTime;
   gain.gain.setTargetAtTime(0, now, 0.002);
   source.stop(now + 0.01);
@@ -35,8 +39,10 @@ function stopSound() {
 
 function preferenceChanged() {
   if (!companionSoundEnabled()) {
-    ++requestId;
-    stopSound();
+    for (const channel of [companion, controls]) {
+      ++channel.requestId;
+      stopSound(channel);
+    }
   }
   listeners.forEach(listener => listener());
 }
@@ -122,14 +128,32 @@ function chime(samples: Float32Array, start: number, frequency: number) {
 
 const sounds = new Map<string, AudioBuffer>();
 
-function bufferFor(ctx: AudioContext, cue: CompanionSound, day: number): AudioBuffer {
+function tap(samples: Float32Array, cue: InteractionCue) {
+  // A soft fundamental with a fast-decaying bright overtone makes a short, dry tap.
+  const frequency = { press: 740, select: 940, hover: 1060 }[cue];
+  const level = cue === 'hover' ? 0.42 : 1;
+  for (let i = 0; i < samples.length; i++) {
+    const t = i / sampleRate;
+    const phase = tau * frequency * t;
+    const fade = Math.min(1, t / 0.002, (samples.length - 1 - i) / (0.004 * sampleRate));
+    samples[i] = level * fade * (0.11 * Math.sin(phase) * Math.exp(-85 * t)
+      + 0.045 * Math.sin(2.35 * phase) * Math.exp(-190 * t));
+  }
+}
+
+function bufferFor(ctx: AudioContext, cue: CompanionSound | InteractionCue, day: number): AudioBuffer {
   const pitch = voicePitches[day] ?? 1;
-  const key = cue === 'page' || cue === 'rest' ? cue : cue + pitch;
+  const key = ['peek', 'happy', 'hello', 'sparkle'].includes(cue) ? cue + pitch : cue;
   const cached = sounds.get(key);
   if (cached) return cached;
-  const buffer = ctx.createBuffer(1, Math.ceil(durations[cue] * sampleRate), sampleRate);
+  const buffer = ctx.createBuffer(1, Math.round(durations[cue] * sampleRate), sampleRate);
   const samples = buffer.getChannelData(0);
   switch (cue) {
+    case 'press':
+    case 'select':
+    case 'hover':
+      tap(samples, cue);
+      break;
     case 'peek':
       syllable(samples, 0, 0.38, pitch, [215, 147, 338], [290, 490, 1050, 1430]);
       break;
@@ -153,17 +177,32 @@ function bufferFor(ctx: AudioContext, cue: CompanionSound, day: number): AudioBu
   return buffer;
 }
 
-export function playCompanionSound(cue: CompanionSound, day = new Date().getDay()): void {
+function getSoundContext(): AudioContext | undefined {
   if (typeof window === 'undefined' || document.hidden || !companionSoundEnabled()) return;
-  if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
-  const ticket = ++requestId;
+  const Audio = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Audio) return;
+  if (!context || context.state === 'closed') context = new Audio();
+  return context;
+}
+
+export function unlockInteractionAudio(): void {
+  if (context?.state === 'running') return;
   try {
-    const Audio = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Audio) return;
-    if (!context || context.state === 'closed') context = new Audio();
-    const ctx = context;
+    const ctx = getSoundContext();
+    if (ctx && ctx.state !== 'running') void ctx.resume().catch(() => {});
+  } catch { /* An unavailable audio device must not block the gesture. */ }
+}
+
+function playSound(cue: CompanionSound | InteractionCue, day: number, channel: SoundChannel): void {
+  try {
+    if (cue !== 'hover' && typeof navigator !== 'undefined' && navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
+    const ctx = getSoundContext();
+    // Browsers that already allow audio can respond to the first hover. Otherwise
+    // drop it; unlocking on a later gesture must never replay a past hover.
+    if (!ctx || (cue === 'hover' && ctx.state !== 'running')) return;
+    const ticket = ++channel.requestId;
     const play = () => {
-      if (ticket !== requestId || ctx.state !== 'running' || document.hidden || !companionSoundEnabled()) return;
+      if (ticket !== channel.requestId || ctx.state !== 'running' || document.hidden || !companionSoundEnabled()) return;
       const buffer = bufferFor(ctx, cue, day);
       const source = ctx.createBufferSource();
       const gain = ctx.createGain();
@@ -173,11 +212,11 @@ export function playCompanionSound(cue: CompanionSound, day = new Date().getDay(
       source.onended = () => {
         source.disconnect();
         gain.disconnect();
-        if (playing?.source === source) playing = undefined;
+        if (channel.playing?.source === source) channel.playing = undefined;
       };
-      stopSound();
+      stopSound(channel);
       source.start();
-      playing = { source, gain };
+      channel.playing = { source, gain };
     };
     if (ctx.state === 'running') play();
     else {
@@ -189,4 +228,12 @@ export function playCompanionSound(cue: CompanionSound, day = new Date().getDay(
   } catch {
     // Audio is optional; an unavailable device must not interrupt the editing action.
   }
+}
+
+export function playCompanionSound(cue: CompanionSound, day = new Date().getDay()): void {
+  playSound(cue, day, companion);
+}
+
+export function playInteractionSound(cue: InteractionCue): void {
+  playSound(cue, 0, controls);
 }

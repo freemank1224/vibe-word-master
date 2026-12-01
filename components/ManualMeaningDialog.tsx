@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { normalizeChineseMeaning } from '../utils/chineseMeaning';
-import { companionSoundEnabled, playCompanionSound, setCompanionSoundEnabled, subscribeCompanionSound } from '../utils/companionSound';
+import { companionSoundEnabled, playCompanionSound, playInteractionSound, setCompanionSoundEnabled, subscribeCompanionSound } from '../utils/companionSound';
 import {
   getManualMeaningIssue,
   MANUAL_PARTS_OF_SPEECH,
@@ -117,7 +117,7 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel, 
     <dialog
       ref={dialogRef}
       aria-labelledby="manual-meaning-title manual-meaning-word"
-      onCancel={event => { event.preventDefault(); if (!composing.current) onCancel?.(); }}
+      onCancel={event => { event.preventDefault(); if (!composing.current && onCancel) { playInteractionSound('press'); onCancel(); } }}
       onKeyDown={event => event.stopPropagation()}
       className="fixed inset-0 !m-auto max-h-[calc(100dvh-2rem)] w-[min(42rem,calc(100%-2rem))] overflow-visible border-0 bg-transparent p-0 pt-[var(--mascot-peek)] text-text-light [--mascot-peek:4.5rem] [color-scheme:dark] backdrop:bg-[#080a16]/80 backdrop:backdrop-blur-sm"
     >
@@ -131,12 +131,12 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel, 
             <p id="manual-meaning-word" lang="en" className="mt-0.5 break-words font-serif text-3xl font-bold text-white sm:text-4xl">{word}</p>
           </div>
           <div className="flex items-center gap-2 text-xs">
-            <button type="button" onClick={hearMonster}
+            <button data-ui-sound="off" type="button" onClick={hearMonster}
               className="inline-flex min-h-9 items-center gap-1 rounded-full border border-amber-200/35 px-2.5 font-semibold text-amber-200 hover:bg-amber-200/10 focus-visible:outline focus-visible:outline-cyan-300">
               <span aria-hidden="true" className="material-symbols-outlined text-base">play_arrow</span>
               {soundEnabled ? tr('Hear the monster', '听听叫声') : tr('Unmute & listen', '开启并试听')}
             </button>
-            <button type="button" role="switch" aria-checked={soundEnabled} aria-label={tr('Monster sounds', '怪兽音效')}
+            <button data-ui-sound="off" type="button" role="switch" aria-checked={soundEnabled} aria-label={tr('Interface and monster sounds', '界面和怪兽音效')} title={tr('Interface and monster sounds', '界面和怪兽音效')}
               onClick={() => { if (soundEnabled) setCompanionSoundEnabled(false); else hearMonster(); }}
               className="inline-flex min-h-9 items-center gap-1.5 rounded-full px-2 text-slate-200 hover:bg-white/10 focus-visible:outline focus-visible:outline-cyan-300">
               <span aria-hidden="true" className={`flex h-3.5 w-6 items-center rounded-full p-0.5 ${soundEnabled ? 'justify-end bg-teal-300' : 'justify-start bg-slate-500'}`}><span className="size-2.5 rounded-full bg-[#24253d]" /></span>
@@ -147,18 +147,18 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel, 
 
         <div className="px-6 pb-5 pt-4 sm:px-8">
           <nav aria-label={tr('Meaning pages', '释义分页')} className="mb-4 flex items-center gap-2">
-            <button type="button" disabled={page === 0} onClick={() => navigate(page - 1)}
+            <button data-ui-sound="off" type="button" disabled={page === 0} onClick={() => navigate(page - 1)}
               className={`${secondaryButton} border border-white/15 hover:bg-white/10`}
               aria-label={tr('Previous meaning', '上一条释义')}>
               <span className="material-symbols-outlined text-xl leading-none" aria-hidden="true">chevron_left</span>
             </button>
             <p aria-live="polite" aria-atomic="true" className="whitespace-nowrap text-sm font-semibold tabular-nums text-white">{pageStatus}</p>
-            <button type="button" disabled={page === drafts.length - 1} onClick={() => navigate(page + 1)}
+            <button data-ui-sound="off" type="button" disabled={page === drafts.length - 1} onClick={() => navigate(page + 1)}
               className={`${secondaryButton} border border-white/15 hover:bg-white/10`}
               aria-label={tr('Next meaning', '下一条释义')}>
               <span className="material-symbols-outlined text-xl leading-none" aria-hidden="true">chevron_right</span>
             </button>
-            <button type="button" onClick={addDraft} className={`${secondaryButton} ml-auto bg-cyan-300/10 text-cyan-200 hover:bg-cyan-300/20`}>
+            <button data-ui-sound="off" type="button" onClick={addDraft} className={`${secondaryButton} ml-auto bg-cyan-300/10 text-cyan-200 hover:bg-cyan-300/20`}>
               <span className="material-symbols-outlined text-xl leading-none" aria-hidden="true">add_circle</span>
               {tr('Add another', '添加一条')}
             </button>
@@ -218,12 +218,12 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel, 
                   {tr('Primary meaning · Shown on the card', '主释义 · 显示在词卡上')}
                 </p>
               ) : (
-                <button type="button" onClick={makePrimary} className={`${secondaryButton} -ml-3 text-amber-200 hover:bg-amber-200/10`}>
+                <button data-ui-sound="off" type="button" onClick={makePrimary} className={`${secondaryButton} -ml-3 text-amber-200 hover:bg-amber-200/10`}>
                   <span className="material-symbols-outlined text-xl leading-none" aria-hidden="true">bookmark</span>
                   {tr('Set as primary meaning', '设为主释义')}
                 </button>
               )}
-              <button type="button" onClick={removeDraft} className={`${secondaryButton} -mr-3 text-rose-200 hover:bg-rose-200/10`}>
+              <button data-ui-sound="off" type="button" onClick={removeDraft} className={`${secondaryButton} -mr-3 text-rose-200 hover:bg-rose-200/10`}>
                 <span className="material-symbols-outlined text-xl leading-none" aria-hidden="true">delete</span>
                 {tr('Remove this meaning', '删除这条释义')}
               </button>
@@ -237,7 +237,7 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel, 
               {tr('Cancel', '取消')}
             </button>
           )}
-          <button type="submit" className={`${secondaryButton} bg-amber-300 px-5 font-bold text-[#171528] hover:bg-amber-200`}>
+          <button data-ui-sound={issue ? undefined : 'off'} type="submit" className={`${secondaryButton} bg-amber-300 px-5 font-bold text-[#171528] hover:bg-amber-200`}>
             {drafts.length === 1 ? tr('Save meaning', '保存释义') : tr(`Save ${drafts.length} meanings`, `保存 ${drafts.length} 条释义`)}
           </button>
         </footer>

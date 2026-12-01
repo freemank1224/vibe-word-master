@@ -2,6 +2,7 @@
 import React, { useLayoutEffect } from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { InteractionSounds } from './components/InteractionSounds';
 import { LanguageProvider } from './contexts/LanguageContext';
 import { prepareIconFont, revealApplication } from './services/startup';
 import './styles/global.css';
@@ -22,6 +23,7 @@ const root = ReactDOM.createRoot(rootElement);
 root.render(
   <React.StrictMode>
     <LanguageProvider>
+      <InteractionSounds />
       <App />
       <StartupReady />
     </LanguageProvider>

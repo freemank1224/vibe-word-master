@@ -397,7 +397,7 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
                   </div>
                   <div>
                     <div className={`font-bold text-sm ${entry.is_current_user ? 'text-electric-blue' : 'text-white'}`}>
-                      <span className="relative group/name cursor-default">
+                      <span data-ui-hover={entry.email_masked && entry.display_name !== entry.email_masked ? 'on' : undefined} className="relative group/name cursor-default">
                         {entry.display_name}
                         {entry.email_masked && entry.display_name !== entry.email_masked && (
                           <span className="absolute left-0 top-full mt-1 hidden group-hover/name:block z-30 whitespace-nowrap px-2 py-1 rounded-lg bg-dark-charcoal border border-mid-charcoal text-xs text-text-light font-mono shadow-xl pointer-events-none">
@@ -412,7 +412,7 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
                     </div>
                   </div>
                 </div>
-                <div className="text-right relative group">
+                <div data-ui-hover="on" className="text-right relative group">
                   <div className="font-bold text-white font-mono">{Math.round(entry.total_score)}</div>
                   <div className="font-mono text-xs text-text-dark">{isZh ? '分' : 'points'}</div>
                   <div className="absolute right-0 top-full mt-1 hidden group-hover:block z-20 w-48 p-2 rounded-xl border border-mid-charcoal bg-dark-charcoal shadow-2xl">

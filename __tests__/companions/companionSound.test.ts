@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { playCompanionSound, setCompanionSoundEnabled, companionSoundEnabled, type CompanionSound } from '../../utils/companionSound.ts';
+import { playCompanionSound, playInteractionSound, unlockInteractionAudio, setCompanionSoundEnabled, companionSoundEnabled, type CompanionSound } from '../../utils/companionSound.ts';
 
 test('companion cues produce bounded audio and respect mute, user activation and superseded resume requests', async t => {
   const played: Float32Array[] = [];
@@ -48,6 +48,11 @@ test('companion cues produce bounded audio and respect mute, user activation and
 
   playCompanionSound('peek');
   assert.equal(played.length, 0, 'opening a fresh tab does not enqueue autoplay');
+  state = 'suspended';
+  playInteractionSound('hover');
+  unlockInteractionAudio();
+  assert.equal(played.length, 0, 'a blocked hover is discarded, and priming is silent');
+  state = 'running';
   activation.hasBeenActive = true;
   const cues: CompanionSound[] = ['peek', 'page', 'hello', 'happy', 'sparkle', 'rest'];
   for (const cue of cues) {
@@ -77,4 +82,32 @@ test('companion cues produce bounded audio and respect mute, user activation and
   await resumed;
   assert.equal(played.length, cues.length + 2);
   assert.equal(played.at(-1), played[1], 'only the latest cue plays after unlocking');
+
+  const stopsBeforeTap = stops;
+  playInteractionSound('press');
+  assert.equal(stops, stopsBeforeTap, 'a button tap leaves the monster voice playing');
+  const press = played.at(-1)!;
+  playInteractionSound('select');
+  const select = played.at(-1)!;
+  assert.equal(stops, stopsBeforeTap + 1, 'a second tap replaces the previous tap');
+  assert.equal(press.length, Math.round(24000 * 0.042));
+  assert.equal(select.length, Math.round(24000 * 0.060));
+  for (const samples of [press, select]) {
+    const peak = samples.reduce((max, sample) => Math.max(max, Math.abs(sample)), 0);
+    assert.ok(peak > 0.05 && peak < 0.16, 'button feedback stays within its intended volume range');
+    assert.equal(Math.abs(samples[0]) + Math.abs(samples.at(-1)!), 0);
+  }
+  const beforeMute = played.length;
+  setCompanionSoundEnabled(false);
+  playInteractionSound('press');
+  assert.equal(played.length, beforeMute);
+  assert.equal(stops, stopsBeforeTap + 3, 'muting stops both active channels');
+  playInteractionSound('hover');
+  assert.equal(played.length, beforeMute, 'hover respects the saved mute setting');
+  setCompanionSoundEnabled(true);
+  playInteractionSound('hover');
+  const hover = played.at(-1)!;
+  assert.equal(hover.length, 720);
+  const peakOf = (samples: Float32Array) => samples.reduce((peak, sample) => Math.max(peak, Math.abs(sample)), 0);
+  assert.ok(peakOf(hover) > 0.018 && peakOf(hover) < peakOf(press) / 2, 'hover is softer than activation');
 });

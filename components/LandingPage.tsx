@@ -128,7 +128,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStart }) => {
 
                 <div>
                   <div className="flex items-center justify-center gap-4 md:justify-start">
-                    <button 
+                    <button data-ui-sound="off"
                         onClick={() => { playCompanionSound('hello'); onStart(); }}
                         className="group relative px-8 py-4 bg-gradient-to-r from-electric-blue to-electric-purple rounded-xl font-headline text-2xl tracking-widest text-white shadow-[0_0_20px_rgba(0,240,255,0.3)] hover:shadow-[0_0_40px_rgba(187,0,255,0.5)] transition-all duration-300 transform hover:scale-105 active:scale-95"
                     >

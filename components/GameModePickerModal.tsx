@@ -1,3 +1,4 @@
+import { playInteractionSound } from '../utils/companionSound';
 import { DailyCompanion } from './DailyCompanion';
 import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import { HoverTranslationText } from './HoverTranslationText';
@@ -81,7 +82,7 @@ export const GameModePickerModal: React.FC<GameModePickerModalProps> = ({
   ];
 
   return (
-    <dialog ref={dialogRef} aria-labelledby="game-mode-title" onCancel={event => { event.preventDefault(); onClose(); }}
+    <dialog ref={dialogRef} aria-labelledby="game-mode-title" onCancel={event => { event.preventDefault(); playInteractionSound('press'); onClose(); }}
       className="m-auto w-full max-w-md overflow-visible border-0 bg-transparent p-0 pt-14 text-white backdrop:bg-black/80 backdrop:backdrop-blur-sm">
       <DailyCompanion pose="welcome" size={136} className="absolute right-4 top-0 z-10 drop-shadow-lg" />
       <div className="bg-light-charcoal border border-mid-charcoal rounded-3xl p-8 max-w-md w-full shadow-2xl scale-in-center max-h-[calc(100dvh-5rem)] overflow-y-auto custom-scrollbar">

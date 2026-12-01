@@ -1,3 +1,4 @@
+import { playInteractionSound } from '../utils/companionSound';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { leaderboardScoreLabel } from '../utils/leaderboardLocale';
@@ -76,7 +77,7 @@ const GlobalLeaderboardModal: React.FC<GlobalLeaderboardModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !e.repeat) { playInteractionSound('press'); onClose(); }
     };
     window.addEventListener('keydown', onKey);
     const prev = document.body.style.overflow;
@@ -140,6 +141,7 @@ const GlobalLeaderboardModal: React.FC<GlobalLeaderboardModalProps> = ({
     >
       {/* Backdrop */}
       <div
+        data-ui-sound="backdrop"
         className="absolute inset-0 bg-black/80 backdrop-blur-sm"
         onClick={onClose}
       />

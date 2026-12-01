@@ -117,6 +117,7 @@ export const ProfileEditModal: React.FC<ProfileEditModalProps> = ({
     <div className="fixed inset-0 z-[200] flex items-center justify-center">
       {/* Backdrop */}
       <div
+        data-ui-sound="backdrop"
         className="absolute inset-0 bg-black/70 backdrop-blur-sm"
         onClick={onClose}
       />
