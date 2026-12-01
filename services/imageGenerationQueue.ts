@@ -1,12 +1,7 @@
-import { ImageGenerationProviderId, requestImageGenerationViaEdge, ImageGenerationEdgeResult } from './imageGenerationEdge';
+import { requestImageGenerationViaEdge, type ImageGenerationEdgeRequest, type ImageGenerationEdgeResult } from './imageGenerationEdge';
 
 type QueueTask = {
-  id: string;
-  word: string;
-  language: string;
-  promptOverride?: string;
-  partOfSpeech?: string;
-  force?: boolean;
+  request: ImageGenerationEdgeRequest;
   resolve: (value: ImageGenerationEdgeResult) => void;
   reject: (reason?: any) => void;
 };
@@ -14,6 +9,7 @@ type QueueTask = {
 class ImageGenerationQueue {
   private queue: QueueTask[] = [];
   private busy = false;
+  private pending = new Map<string, Promise<ImageGenerationEdgeResult>>();
 
   private pump() {
     if (this.busy || this.queue.length === 0) return;
@@ -23,13 +19,7 @@ class ImageGenerationQueue {
 
     this.busy = true;
 
-    void requestImageGenerationViaEdge({
-      word: task.word,
-      language: task.language,
-      promptOverride: task.promptOverride,
-      partOfSpeech: task.partOfSpeech,
-      force: task.force,
-    })
+    void requestImageGenerationViaEdge(task.request)
       .then((result) => {
         task.resolve(result);
       })
@@ -42,26 +32,27 @@ class ImageGenerationQueue {
       });
   }
 
-  enqueue(word: string, options?: { language?: string; promptOverride?: string; partOfSpeech?: string; force?: boolean }): Promise<ImageGenerationEdgeResult> {
+  enqueue(word: string, options?: Omit<ImageGenerationEdgeRequest, 'word'>): Promise<ImageGenerationEdgeResult> {
     const text = (word || '').trim();
     if (!text) {
       return Promise.reject(new Error('Word is empty'));
     }
 
-    return new Promise((resolve, reject) => {
+    const requestId = options?.requestId || crypto.randomUUID();
+    const key = `${options?.expectedUserId || ''}:${requestId}`;
+    const existing = this.pending.get(key);
+    if (existing) return existing;
+    const result = new Promise<ImageGenerationEdgeResult>((resolve, reject) => {
       this.queue.push({
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        word: text,
-        language: options?.language || 'en',
-        promptOverride: options?.promptOverride,
-        partOfSpeech: options?.partOfSpeech,
-        force: options?.force,
+        request: { ...options, word: text, requestId },
         resolve,
         reject,
       });
 
       this.pump();
-    });
+    }).finally(() => this.pending.delete(key));
+    this.pending.set(key, result);
+    return result;
   }
 
   getSnapshot() {
@@ -77,7 +68,7 @@ class ImageGenerationQueue {
 
 const imageGenerationQueue = new ImageGenerationQueue();
 
-export const requestQueuedWordImage = (word: string, options?: { language?: string; promptOverride?: string; partOfSpeech?: string; force?: boolean }) => {
+export const requestQueuedWordImage = (word: string, options?: Omit<ImageGenerationEdgeRequest, 'word'>) => {
   return imageGenerationQueue.enqueue(word, options);
 };
 

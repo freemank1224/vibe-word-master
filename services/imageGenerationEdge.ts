@@ -1,7 +1,8 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 import { processAndUploadImage } from './imageProcessAndUpload';
+import { decodeImageGenerationError } from './imageGenerationFeedback';
 
-export type ImageGenerationProviderId = 'letsmakesail' | 'newapi' | 'tokendance' | 'edge' | 'cache';
+export type ImageGenerationProviderId = 'openai' | 'letsmakesail' | 'newapi' | 'tokendance' | 'edge' | 'cache';
 
 export type ImageGenerationEdgeRequest = {
   word: string;
@@ -9,6 +10,8 @@ export type ImageGenerationEdgeRequest = {
   promptOverride?: string;
   partOfSpeech?: string; // 'noun' | 'verb' | 'adjective' | 'adverb' | 'other' — steers depiction strategy
   force?: boolean; // Force regeneration, skip cache
+  requestId?: string;
+  expectedUserId?: string;
 };
 
 export type ImageGenerationEdgeResult = {
@@ -20,15 +23,6 @@ export type ImageGenerationEdgeResult = {
   assetId?: string | null;
   source?: 'cache-hit' | 'generated';
   persistMode?: 'client' | 'server';
-};
-
-const IMAGE_GENERATION_TIMEOUT_MS = 120_000; // 2 minutes - allow primary + backup timeout
-
-const withTimeout = async <T>(promise: Promise<T>, timeoutMs: number): Promise<T> => {
-  return await Promise.race([
-    promise,
-    new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`image-generate invoke timeout after ${timeoutMs}ms`)), timeoutMs)),
-  ]);
 };
 
 export const requestImageGenerationViaEdge = async (
@@ -43,9 +37,17 @@ export const requestImageGenerationViaEdge = async (
     throw new Error('Supabase is not configured for image generation');
   }
 
-  const invokePromise = supabase.functions.invoke('image-generate', {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session || (request.expectedUserId && session.user.id !== request.expectedUserId)) {
+    throw new Error('Image generation session changed');
+  }
+  // The Edge Function bounds each provider attempt. A shorter client timer
+  // would discard a successful fallback image after its quota was consumed.
+  const { data, error } = await supabase.functions.invoke('image-generate', {
+    headers: { Authorization: `Bearer ${session.access_token}` },
     body: {
       word,
+      requestId: request.requestId || crypto.randomUUID(),
       language: request.language || 'en',
       prompt: request.promptOverride,
       partOfSpeech: request.partOfSpeech,
@@ -54,10 +56,8 @@ export const requestImageGenerationViaEdge = async (
     },
   });
 
-  const { data, error } = await withTimeout(invokePromise, IMAGE_GENERATION_TIMEOUT_MS);
-
   if (error) {
-    throw new Error(error.message || 'image-generate invoke failed');
+    throw await decodeImageGenerationError(error);
   }
 
   const providerId = typeof data?.providerId === 'string' && data.providerId.length > 0
@@ -85,6 +85,8 @@ export const requestImageGenerationViaEdge = async (
   // This is the reliable path (edge-function WebP encoding is unreliable).
   if (data?.persistMode === 'client') {
     try {
+      const { data: current } = await supabase.auth.getSession();
+      if (current.session?.user.id !== session.user.id) throw new Error('Image generation session changed');
       const uploaded = await processAndUploadImage({
         dataUrl: data.dataUrl,
         displayWord: word,

@@ -32,6 +32,7 @@ import { LeaderboardPanel } from './components/LeaderboardPanel';
 import { aiService } from './services/ai';
 import { compressToWebP } from './utils/imageUtils';
 import { getImageGenerationQueueSnapshot, requestQueuedWordImage } from './services/imageGenerationQueue';
+import { imageGenerationNotice, isImageQuotaExhausted } from './services/imageGenerationFeedback';
 import { fetchSavedDictionaryData, playWordAudio as playWordAudioService, type DictionaryData } from './services/dictionaryService';
 import { DEFINITION_BACKFILL_INTERVAL_MS, DEFINITION_BACKFILL_RETRY_MS, isSupabaseRateLimited, withDefinitionBackfillPermit } from './services/definitionBackfillPacing';
 import { dictionaryBackfillFilters, missingDictionaryFields, needsDictionaryEnrichment } from './services/testPreparation';
@@ -144,6 +145,8 @@ type EditableWord = {
   hasImage?: boolean;
   imageUrl?: string;
   imageGenerating?: boolean;
+  imageRequestId?: string;
+  imageQuotaExhausted?: boolean;
   definition_cn?: string;
   definition_en?: string;
   meaning_options?: WordMeaningOption[];
@@ -175,6 +178,7 @@ const createEditableWord = (word: Omit<EditableWord, 'tempId'> & { tempId?: stri
   hasImage: word.hasImage,
   imageUrl: word.imageUrl,
   imageGenerating: word.imageGenerating,
+  imageRequestId: word.imageRequestId,
   definition_cn: word.definition_cn,
   definition_en: word.definition_en,
   meaning_options: word.meaning_options,
@@ -231,6 +235,12 @@ const App: React.FC = () => {
 
   const showLocalizedNotification = (en: string, zh: string, type: 'success' | 'warning' | 'error' = 'success', pose?: 'celebrate' | 'wait') => {
     showNotification({ en, zh }, type, pose);
+  };
+
+  const showImageNotice = (error: unknown, userId: string) => {
+    const notice = imageGenerationNotice(error);
+    if (notice && authUserIdRef.current === userId) showNotification(notice, 'warning');
+    return !!notice;
   };
 
   const appendImageGenDebug = useCallback((stage: string, payload?: any) => {
@@ -1055,10 +1065,11 @@ const App: React.FC = () => {
       if (!isCurrent()) return;
         appendImageGenDebug('word_process_begin', { id: w.id, text: w.text, hasImagePath: !!w.image_path, hasAssetId: !!w.image_asset_id, language: w.language || 'en' });
 
+      if (w.imageQuotaExhausted) continue;
       if (!w.image_path && !w.image_asset_id) {
         try {
                 appendImageGenDebug('image_gen_request_start', { id: w.id, text: w.text });
-          const generated = await requestQueuedWordImage(w.text, { language: w.language || 'en', partOfSpeech: posOf(w) });
+          const generated = await requestQueuedWordImage(w.text, { language: w.language || 'en', partOfSpeech: posOf(w), expectedUserId: userId, requestId: w.imageRequestId });
           if (!isCurrent()) return;
 
           // Edge function now handles upload and word linking
@@ -1112,6 +1123,7 @@ const App: React.FC = () => {
           }
         } catch (e) {
           if (!isCurrent()) return;
+          if (showImageNotice(e, userId)) continue;
           console.warn(`Background image generation failed for ${w.text}:`, e);
           appendImageGenDebug('image_gen_exception', { id: w.id, text: w.text, error: (e as any)?.message || String(e) });
           showLocalizedNotification(`Image generation failed: ${w.text}`, `⚠️ 图片生成异常：${w.text}`, 'warning');
@@ -1149,10 +1161,13 @@ const App: React.FC = () => {
     showLocalizedNotification(`Image queued: ${word.text}`, `🕒 已加入生图队列：${word.text}`, 'success');
 
     try {
+      const userId = session.user.id;
       const generated = await requestQueuedWordImage(word.text, {
         language: word.language || 'en',
         force: !!word.hasExistingImage, // Force regeneration if replacing
+        expectedUserId: userId,
       });
+      if (authUserIdRef.current !== userId) return false;
 
       const publicUrl = generated.publicUrl;
       const assetId = generated.assetId;
@@ -1203,6 +1218,7 @@ const App: React.FC = () => {
       showLocalizedNotification(`Image generated: ${word.text}`, `🖼️ 已${word.hasExistingImage ? '重新生成' : '生成'}图片：${word.text}`, 'success');
       return true;
     } catch (error: any) {
+      if (authUserIdRef.current !== session.user.id || showImageNotice(error, session.user.id)) return false;
       appendImageGenDebug('manual_image_gen_exception', { id: word.id, text: word.text, error: error?.message || String(error) });
       showLocalizedNotification(`Image generation failed: ${word.text}`, `⚠️ 手动生图异常：${word.text}`, 'warning');
       return false;
@@ -1375,7 +1391,13 @@ const App: React.FC = () => {
       setEditingSessionId(null);
 
       // Trigger Background Process
-      const wordsToProcess = dashboardWords.filter(w => idsToProcess.has(w.id));
+      // A quick save can race the automatic draft request. Both callers should
+      // await the same generation and use the same server idempotency key.
+      const draftsByWord = new Map(wordList.map(w => [normalizeDefinitionBackfillKey(w.text, w.language), w]));
+      const wordsToProcess = dashboardWords.filter(w => idsToProcess.has(w.id)).map(w => {
+        const draft = draftsByWord.get(normalizeDefinitionBackfillKey(w.text, w.language));
+        return { ...w, imageRequestId: draft?.imageRequestId, imageQuotaExhausted: draft?.imageQuotaExhausted };
+      });
       appendImageGenDebug('post_save_process_selection', {
         idsToProcessCount: idsToProcess.size,
         wordsToProcessCount: wordsToProcess.length,
@@ -2151,6 +2173,8 @@ const App: React.FC = () => {
         )}
         {mode === 'INPUT' && (
           <InputMode 
+            userId={session.user.id}
+            onImageNotice={showImageNotice}
             initialWords={editingSessionId ? visibleWords.filter(w => w.sessionId === editingSessionId) : undefined}
             currentLibrary={editingSessionId ? (sessions.find(s => s.id === editingSessionId)?.libraryTag || 'Custom') : 'Custom'}
             onComplete={handleSaveSession}
@@ -4138,6 +4162,8 @@ const LibraryMode: React.FC<{
 
 // --- Input Mode Component ---
 const InputMode: React.FC<{ 
+  userId: string,
+  onImageNotice: (error: unknown, userId: string) => boolean,
   initialWords?: WordEntry[],
   currentLibrary: string, // The library tag of the session being edited (or 'Custom' for new sessions)
   onComplete: (words: EditableWord[], deletedIds: string[]) => Promise<'saved' | 'retry' | 'aborted'>,
@@ -4147,7 +4173,7 @@ const InputMode: React.FC<{
   cachedImageWordIds?: Set<string>,
   cachedImageDataUrls?: Record<string, string>,
   onGenerateImageForWord?: (word: { id: string; text: string; language?: string | null; hasExistingImage?: boolean }) => Promise<boolean>
-}> = ({ initialWords = [], currentLibrary, onComplete, onCancel, onDeleteWord, allWords, cachedImageWordIds = new Set(), cachedImageDataUrls = {}, onGenerateImageForWord }) => {
+}> = ({ userId, onImageNotice, initialWords = [], currentLibrary, onComplete, onCancel, onDeleteWord, allWords, cachedImageWordIds = new Set(), cachedImageDataUrls = {}, onGenerateImageForWord }) => {
   const { isZh } = useLanguage();
   const tr = (en: string, zh: string) => isZh ? zh : en;
   const [currentWords, setCurrentWords] = useState<EditableWord[]>(
@@ -4369,12 +4395,13 @@ const InputMode: React.FC<{
       imageBase64: undefined,
       hasImage: false,
       imageGenerating: true,
+      imageRequestId: crypto.randomUUID(),
       ...meanings,
       language: 'en',
     });
 
     setCurrentWords(prev => [...prev, newEntry]);
-    triggerDraftImageGeneration(newEntry.tempId, text, 'en');
+    triggerDraftImageGeneration(newEntry);
     closeMeaningEditor();
     setTargetWord(null);
     setTargetDefinitionCn(null);
@@ -4686,26 +4713,28 @@ const InputMode: React.FC<{
     }
   };
 
-  const triggerDraftImageGeneration = useCallback((tempId: string, text: string, language: string = 'en') => {
-    setCurrentWords(prev => prev.map(item => item.tempId === tempId ? { ...item, imageGenerating: true } : item));
-
-    void requestQueuedWordImage(text, { language })
-      .then(({ dataUrl }) => {
+  const triggerDraftImageGeneration = (draft: EditableWord) => {
+    void requestQueuedWordImage(draft.text, {
+      language: draft.language, expectedUserId: userId, requestId: draft.imageRequestId,
+      partOfSpeech: draft.meaning_options?.find(option => option.key === draft.selected_meaning_key)?.partOfSpeech,
+    })
+      .then(({ dataUrl, publicUrl }) => {
         setCurrentWords(prev => prev.map(item =>
-          item.tempId === tempId
-            ? { ...item, imageBase64: dataUrl, hasImage: true, imageGenerating: false }
+          item.tempId === draft.tempId
+            ? { ...item, imageBase64: dataUrl || undefined, imageUrl: publicUrl || undefined, hasImage: true, imageGenerating: false }
             : item
         ));
       })
       .catch((error) => {
+        onImageNotice(error, userId);
         console.warn('[InputMode] draft image generation failed:', error);
         setCurrentWords(prev => prev.map(item =>
-          item.tempId === tempId
-            ? { ...item, imageGenerating: false }
+          item.tempId === draft.tempId
+            ? { ...item, imageGenerating: false, imageQuotaExhausted: isImageQuotaExhausted(error) }
             : item
         ));
       });
-  }, []);
+  };
 
   const handleGenerateWordImageClick = async (event: React.MouseEvent, word: EditableWord) => {
     event.stopPropagation();
@@ -4738,12 +4767,12 @@ const InputMode: React.FC<{
           ));
         }
       } else {
-        const generated = await requestQueuedWordImage(word.text, { language: word.language || 'en' });
+        const generated = await requestQueuedWordImage(word.text, { language: word.language || 'en', expectedUserId: userId, force: hasGeneratedImage });
         const base64 = generated.dataUrl;
-        if (base64) {
+        if (base64 || generated.publicUrl) {
           setCurrentWords(prev => prev.map(item =>
             item.tempId === word.tempId
-              ? { ...item, imageBase64: base64, hasImage: true }
+              ? { ...item, imageBase64: base64 || undefined, imageUrl: generated.publicUrl || undefined, hasImage: true, imageQuotaExhausted: false }
               : item
           ));
           alert(tr(`Picture generated for ${word.text}. Save the session to keep it.`, `已为 ${word.text} 生成图片（本地待保存）`));
@@ -4752,6 +4781,10 @@ const InputMode: React.FC<{
         }
       }
     } catch (error: any) {
+      if (isImageQuotaExhausted(error)) {
+        setCurrentWords(prev => prev.map(item => item.tempId === word.tempId ? { ...item, imageQuotaExhausted: true } : item));
+      }
+      if (onImageNotice(error, userId)) return;
       console.warn('[InputMode] generate image failed:', error);
       alert(tr(`Picture generation failed for ${word.text}.`, `图片生成异常：${word.text}`));
     } finally {

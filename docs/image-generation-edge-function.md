@@ -5,7 +5,7 @@
 前端不再直接请求第三方生图服务，而是统一改为：
 
 - 浏览器 → Supabase Edge Function `image-generate`
-- Edge Function → `PRIMARY_IMAGE_GEN_*` / `BACKUP_IMAGE_GEN_*` 对应的第三方服务
+- Edge Function → 配置的 GPT Image 2 服务。新配图固定使用 1024×1024 和 `quality: medium`，备用服务也需要支持这个画质档位。
 
 这样可以：
 
@@ -71,10 +71,11 @@
 
 ## 部署步骤
 
-1. 部署 Edge Function `image-generate`
-2. 在 Supabase 项目中配置上述 secrets
-3. 确认前端的 `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` 正常
-4. 重新部署前端
+1. 应用 [生图配额迁移](../supabase/migrations/20261201111129_user_image_generation_quota.sql)。配额表从空表开始，历史图片不会占用名额。
+2. 在 Supabase 项目中配置上述 secrets，再部署 Edge Function `image-generate`。
+3. 确认前端的 `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` 正常，再部署前端。
+
+每个账号共有 10 次免费生成机会。成功生成新图或主动重画各用一次，复用共享图片和生成失败均不扣额度。用完后，下一次新生图请求返回 HTTP 403 和 `IMAGE_QUOTA_EXHAUSTED`，前端按当前语言显示提示，用户可以继续保存单词和释义。
 
 ## 验证
 

@@ -131,45 +131,6 @@ const triggerPronunciationBatch = (items: { text: string; language?: string | nu
   });
 };
 
-/**
- * Fire-and-forget: trigger image generation for a batch of words.
- * The edge function handles cache check, generation, upload, and word linking.
- */
-const triggerImageGenerationBatch = (items: { text: string; language?: string | null }[]) => {
-  if (!items || items.length === 0) return;
-
-  const supabaseUrl = process.env.SUPABASE_URL || '';
-  if (!supabaseUrl) return;
-
-  // Deduplicate by normalized word + language
-  const uniqueMap = new Map<string, { text: string; language?: string | null }>();
-  for (const item of items) {
-    const key = `${item.text.toLowerCase().trim()}::${(item.language || 'en').trim()}`;
-    if (!uniqueMap.has(key)) uniqueMap.set(key, item);
-  }
-
-  const queue = Array.from(uniqueMap.values());
-  const concurrency = 2;
-
-  const worker = async () => {
-    while (queue.length > 0) {
-      const next = queue.shift();
-      if (!next) break;
-      try {
-        await supabase.functions.invoke('image-generate', {
-          body: { word: next.text, language: next.language || 'en' },
-        });
-      } catch (e) {
-        console.warn(`[image-trigger] failed for ${next.text}:`, e);
-      }
-    }
-  };
-
-  for (let i = 0; i < concurrency; i++) {
-    void worker();
-  }
-};
-
 // 与 image_assets 服务端一致的归一化（toLowerCase + 折叠空白）。
 // image_assets 的唯一键是 (normalized_word, language)，所以客户端必须用同一算法构造查询键。
 const normalizeWord = (text: string): string =>
@@ -227,62 +188,6 @@ const fetchReadyAssetMap = async (
     }
   }
   return result;
-};
-
-/**
- * 把刚插入的 words 与全局共享的 ready image_assets 关联（按 normalized_word+language 命中）。
- * 仅返回「未命中共享图」的词，供调用方触发真正需要的生成——
- * 避免对已有共享图的词重复发起生成请求（这正是历史 bug 的浪费点）。
- */
-const linkExistingImageAssets = async (
-  inserted: { id: string; text: string; language?: string | null }[]
-): Promise<{ text: string; language?: string | null }[]> => {
-  if (!inserted || inserted.length === 0) return [];
-
-  const assetMap = await fetchReadyAssetMap(inserted);
-  if (assetMap.size === 0) return inserted.map(w => ({ text: w.text, language: w.language }));
-
-  // 按 assetId 聚合待回写的 wordId，减少 UPDATE 次数
-  const assetToWordIds = new Map<string, string[]>();
-  const missing: { text: string; language?: string | null }[] = [];
-
-  for (const w of inserted) {
-    const nw = normalizeWord(w.text);
-    const lang = (w.language || 'en').trim();
-    const asset = assetMap.get(`${nw}::${lang}`);
-    if (asset) {
-      const arr = assetToWordIds.get(asset.id) || [];
-      arr.push(w.id);
-      assetToWordIds.set(asset.id, arr);
-    } else {
-      missing.push({ text: w.text, language: w.language });
-    }
-  }
-
-  for (const [assetId, wordIds] of assetToWordIds) {
-    const { error } = await supabase
-      .from('words')
-      .update({ image_asset_id: assetId })
-      .in('id', wordIds);
-    if (error) {
-      console.warn(`[linkExistingImageAssets] update failed for asset ${assetId}: ${error.message}`);
-    }
-  }
-
-  return missing;
-};
-
-/**
- * 加词后的统一入口：先回链已存在的跨用户共享图，再对真正缺失的词触发生成。
- * 替代原先「无脑全部触发」的写法。
- */
-const linkAndGenerateImages = (inserted: { id: string; text: string; language?: string | null }[]) => {
-  if (!inserted || inserted.length === 0) return;
-  linkExistingImageAssets(inserted)
-    .then(missing => {
-      if (missing.length > 0) triggerImageGenerationBatch(missing);
-    })
-    .catch(err => console.warn('[linkAndGenerateImages] warning:', err?.message || err));
 };
 
 /**
@@ -645,8 +550,6 @@ export const saveSessionData = async (
 
     if (wordsData?.length) {
       triggerPronunciationBatch(wordsData.map((w: any) => ({ text: w.text, language: w.language })));
-      // 先回链已存在的跨用户共享图；只对真正缺失的词触发生成（避免对已有共享图重复请求）
-      linkAndGenerateImages(wordsData.map((w: any) => ({ id: w.id, text: w.text, language: w.language })));
     }
   }
 
@@ -758,7 +661,6 @@ export const modifySession = async (
             if (data) newWordsData.push(...data);
             if (data?.length) {
               triggerPronunciationBatch(data.map((w: any) => ({ text: w.text, language: w.language })));
-              linkAndGenerateImages(data.map((w: any) => ({ id: w.id, text: w.text, language: w.language })));
             }
         }
     }
@@ -775,12 +677,6 @@ export const modifySession = async (
           if (w.meaning_options) updates.meaning_options = w.meaning_options;
           if (w.selected_meaning_key !== undefined) updates.selected_meaning_key = w.selected_meaning_key;
             
-            // Image is now handled by the edge function (shared storage)
-            // If a new imageBase64 is provided, trigger regeneration via edge function
-            if (w.imageBase64) {
-                triggerImageGenerationBatch([{ text: w.text, language: w.language }]);
-            }
-
             const { error: upError } = await executeWordsMutationWithCompatibility(
               () => supabase
                 .from('words')

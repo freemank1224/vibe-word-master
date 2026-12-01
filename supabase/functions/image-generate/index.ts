@@ -1,5 +1,8 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { getImageRequestUserId } from './auth.ts';
+import { generateWithinImageQuota, type ImageGenerationReservation } from './quota.ts';
+import { buildImageGenerationBody, getImageGenerationUrls, resolveProviderId, supportsMediumImageQuality, type ProviderId } from './provider.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -9,8 +12,6 @@ const corsHeaders = {
 
 const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
 const supabaseServiceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
-
-type ProviderId = 'letsmakesail' | 'newapi' | 'tokendance';
 
 type ProviderConfig = {
   id: ProviderId;
@@ -35,23 +36,6 @@ const getSupabaseClient = () =>
   createClient(supabaseUrl, supabaseServiceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-
-const normalizeUrl = (url: string): string => url.trim().replace(/\/$/, '');
-
-const resolveProviderId = (baseUrl: string, fallback: ProviderId): ProviderId => {
-  const normalized = baseUrl.trim().toLowerCase();
-  if (normalized.includes('letsmakesail')) return 'letsmakesail';
-  if (normalized.includes('omgteam') || normalized.includes('newapi')) return 'newapi';
-  if (normalized.includes('tokendance')) return 'tokendance';
-  return fallback;
-};
-
-const getImageGenerationUrls = (baseUrl: string): string[] => {
-  const sanitized = normalizeUrl(baseUrl);
-  if (!sanitized) return [];
-  if (sanitized.endsWith('/images/generations')) return [sanitized];
-  return [`${sanitized}/v1/images/generations`, `${sanitized}/images/generations`];
-};
 
 type PosCategory = 'noun' | 'verb' | 'adjective' | 'adverb' | 'function' | 'phrase';
 
@@ -176,7 +160,7 @@ const getProviderConfigs = (): ProviderConfig[] => {
     });
   }
 
-  return providers;
+  return providers.filter(provider => supportsMediumImageQuality(provider.model));
 };
 
 const encodeBase64 = (bytes: Uint8Array): string => {
@@ -290,15 +274,6 @@ const extractImageFromResponse = (data: any): { found: boolean; kind: string; pa
 // ---------------------------------------------------------------------------
 const DIAG_TEST_PROMPT = 'a cute red apple on a clean white table, soft flat illustration, centered, no text';
 
-const buildCandidateGenUrls = (baseUrl: string): string[] => {
-  const s = normalizeUrl(baseUrl);
-  if (!s) return [];
-  if (s.endsWith('/images/generations')) return [s];
-  if (s.endsWith('/images')) return [`${s}/generations`];
-  // OpenAI canonical /v1 route first, then the bare route some gateways use.
-  return [`${s}/v1/images/generations`, `${s}/images/generations`];
-};
-
 const diagJson = (obj: any, status = 200): Response =>
   new Response(JSON.stringify(obj, null, 2), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 
@@ -318,7 +293,7 @@ const runDiag = async (body: any): Promise<Response> => {
   const model = typeof body?.model === 'string' && body.model.trim() ? body.model.trim() : provider.model;
   const prompt = typeof body?.prompt === 'string' && body.prompt.trim() ? body.prompt.trim() : DIAG_TEST_PROMPT;
   const timeoutMs = Number.isFinite(body?.timeoutMs) ? Math.min(Math.max(body.timeoutMs, 10000), 300000) : 240000;
-  const urls = buildCandidateGenUrls(provider.baseUrl);
+  const urls = getImageGenerationUrls(provider.baseUrl);
 
   const attempts: any[] = [];
   for (const url of urls) {
@@ -333,7 +308,7 @@ const runDiag = async (body: any): Promise<Response> => {
             'Authorization': `Bearer ${provider.apiKey}`,
             'User-Agent': 'Supabase-Edge-Function-diag',
           },
-          body: JSON.stringify({ model, prompt, n: 1, size: '1024x1024', response_format: 'b64_json' }),
+          body: JSON.stringify(buildImageGenerationBody(provider.id, model, prompt)),
         }),
         timeoutMs,
         `timeout after ${timeoutMs}ms`,
@@ -391,29 +366,20 @@ const tryGenerateByProvider = async (
   for (const url of urls) {
     try {
       const timeoutMs = isPrimary ? 90000 : 60000;
-      const requestBody = JSON.stringify({
-        model: provider.model,
-        prompt,
-        n: 1,
-        size: '1024x1024',
-        response_format: 'b64_json',
-      });
+      const requestBody = JSON.stringify(buildImageGenerationBody(provider.id, provider.model, prompt));
 
       console.log(`[image-generate] Attempting ${provider.id} at ${url}, timeout: ${timeoutMs}ms, body length: ${requestBody.length}`);
 
-      const response = await withTimeout(
-        fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${provider.apiKey}`,
-            'User-Agent': 'Supabase-Edge-Function',
-          },
-          body: requestBody,
-        }),
-        timeoutMs,
-        `Provider ${provider.id} timeout after ${timeoutMs}ms`
-      );
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${provider.apiKey}`,
+          'User-Agent': 'Supabase-Edge-Function',
+        },
+        body: requestBody,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
 
       console.log(`[image-generate] ${provider.id} response status: ${response.status}`);
 
@@ -426,6 +392,11 @@ const tryGenerateByProvider = async (
           status: response.status,
           message: data?.error?.message || `${response.status} ${response.statusText}`,
         };
+        continue;
+      }
+
+      if (typeof data?.quality === 'string' && data.quality !== 'medium') {
+        lastFailure = { providerId: provider.id, url, message: 'Provider did not deliver medium quality' };
         continue;
       }
 
@@ -700,6 +671,24 @@ serve(async (req) => {
     });
   }
 
+  // API keys for this function are billed. A Supabase publishable/anon key is
+  // not proof of a signed-in user, so verify the bearer token with Auth before
+  // allowing either cache mutations or upstream image requests.
+  const sb = getSupabaseClient();
+  const userId = await getImageRequestUserId(
+    req.headers.get('Authorization'),
+    async (token) => {
+      const { data, error } = await sb.auth.getUser(token);
+      return error ? null : data.user;
+    },
+  );
+  if (!userId) {
+    return new Response(JSON.stringify({ error: 'Authentication required' }), {
+      status: 401,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
+
   try {
     const body = await req.json().catch(() => ({}));
 
@@ -709,7 +698,10 @@ serve(async (req) => {
     // guessing. Invoke: { action: 'diag', tier: 'primary'|'secondary'|'backup',
     // model?, prompt?, timeoutMs? }
     if (body?.action === 'diag') {
-      return await runDiag(body);
+      return new Response(JSON.stringify({ error: 'Diagnostic action disabled' }), {
+        status: 403,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
     }
 
     const word = typeof body?.word === 'string' ? body.word.trim() : '';
@@ -725,18 +717,21 @@ serve(async (req) => {
       });
     }
 
+    const requestId = body?.requestId === undefined ? crypto.randomUUID() : body.requestId;
+    if (typeof requestId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestId)) {
+      return Response.json({ error: 'Invalid image request ID' }, { status: 400, headers: corsHeaders });
+    }
     const normalizedWord = normalizeWord(word);
 
-    // ---- NEW: Check cache in image_assets ----
-    if (!force) {
-      const sb = getSupabaseClient();
-      const { data: cached } = await sb
+    const lookupCached = async (): Promise<Response | null> => {
+      const { data: cached, error } = await sb
         .from('image_assets')
         .select('id, public_url')
         .eq('normalized_word', normalizedWord)
         .eq('language', language)
         .eq('status', 'ready')
         .maybeSingle();
+      if (error) throw new Error('Could not check the shared image cache');
 
       if (cached && cached.public_url) {
         console.log(`[image-generate] Cache hit for "${normalizedWord}" (${language})`);
@@ -775,91 +770,112 @@ serve(async (req) => {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
-    }
+      return null;
+    };
 
-    // ---- Cache miss: Generate image ----
-    const providers = getProviderConfigs();
-    if (providers.length === 0) {
-      return new Response(JSON.stringify({ error: 'No image generation providers configured in Edge Function env' }), {
-        status: 500,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
+    return await generateWithinImageQuota({
+      force,
+      headers: corsHeaders,
+      lookupCached,
+      reserve: async () => {
+        const { data, error } = await sb.rpc('reserve_image_generation', {
+          p_user_id: userId, p_request_id: requestId, p_word: normalizedWord, p_language: language,
+        });
+        if (error || !data) throw new Error('Could not reserve image quota');
+        return data as ImageGenerationReservation;
+      },
+      finish: async (reservationId, succeeded) => {
+        const { data, error } = await sb.rpc('finish_image_generation', {
+          p_user_id: userId, p_request_id: requestId, p_reservation_id: reservationId, p_succeeded: succeeded,
+        });
+        if (error) throw new Error('Could not finalize image quota');
+        return data === true;
+      },
+      generate: async () => {
+        const providers = getProviderConfigs();
+        if (providers.length === 0) {
+          return new Response(JSON.stringify({ error: 'No medium-quality GPT Image 2 provider is configured' }), {
+            status: 500,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          });
+        }
 
-    const prompt = promptOverride || buildPrompt(word, partOfSpeech);
-    const failures: ProviderAttemptFailure[] = [];
+        const prompt = promptOverride || buildPrompt(word, partOfSpeech);
+        const failures: ProviderAttemptFailure[] = [];
 
-    // clientPersist=true (default): edge only returns the raw PNG dataUrl and the
-    // client (browser) converts to WebP via Canvas and uploads. This is reliable.
-    // clientPersist=false: legacy path, edge converts+uploads (unreliable WebP).
-    const clientPersist = body?.clientPersist !== false;
+        // clientPersist=true (default): edge only returns the raw PNG dataUrl and the
+        // client (browser) converts to WebP via Canvas and uploads. This is reliable.
+        // clientPersist=false: legacy path, edge converts+uploads (unreliable WebP).
+        const clientPersist = body?.clientPersist !== false;
 
-    const providerCount = providers.length;
-    for (let i = 0; i < providerCount; i++) {
-      const provider = providers[i];
-      const isPrimary = providerCount > 1 && i === 0;
-      const result = await tryGenerateByProvider(provider, prompt, isPrimary);
-      if ('error' in result) {
-        failures.push(result.error);
-        continue;
-      }
+        const providerCount = providers.length;
+        for (let i = 0; i < providerCount; i++) {
+          const provider = providers[i];
+          const isPrimary = providerCount > 1 && i === 0;
+          const result = await tryGenerateByProvider(provider, prompt, isPrimary);
+          if ('error' in result) {
+            failures.push(result.error);
+            continue;
+          }
 
-      // Client-managed persistence: return raw PNG dataUrl, client converts to
-      // WebP (reliable Canvas API) and uploads to storage + writes image_assets.
-      if (clientPersist) {
+          // Client-managed persistence: return raw PNG dataUrl, client converts to
+          // WebP (reliable Canvas API) and uploads to storage + writes image_assets.
+          if (clientPersist) {
+            return new Response(JSON.stringify({
+              ok: true,
+              word,
+              language,
+              providerId: result.providerId,
+              model: result.model,
+              attemptedUrl: result.attemptedUrl,
+              dataUrl: result.dataUrl,
+              publicUrl: null,
+              assetId: null,
+              source: 'generated',
+              persistMode: 'client',
+            }), {
+              status: 200,
+              headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+            });
+          }
+
+          // Legacy server-side persistence (kept as fallback).
+          const persisted = await persistAndLink(
+            normalizedWord,
+            word,
+            language,
+            result.dataUrl,
+            result.providerId,
+            result.model,
+          );
+
+          return new Response(JSON.stringify({
+            ok: true,
+            word,
+            language,
+            providerId: result.providerId,
+            model: result.model,
+            attemptedUrl: result.attemptedUrl,
+            dataUrl: result.dataUrl,
+            publicUrl: persisted?.publicUrl || null,
+            assetId: persisted?.assetId || null,
+            source: 'generated',
+            persistMode: 'server',
+            persistError: persisted ? null : 'Failed to persist to shared storage',
+          }), {
+            status: 200,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          });
+        }
+
         return new Response(JSON.stringify({
-          ok: true,
-          word,
-          language,
-          providerId: result.providerId,
-          model: result.model,
-          attemptedUrl: result.attemptedUrl,
-          dataUrl: result.dataUrl,
-          publicUrl: null,
-          assetId: null,
-          source: 'generated',
-          persistMode: 'client',
+          error: 'All image providers failed',
+          failures,
         }), {
-          status: 200,
+          status: 502,
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
-      }
-
-      // Legacy server-side persistence (kept as fallback).
-      const persisted = await persistAndLink(
-        normalizedWord,
-        word,
-        language,
-        result.dataUrl,
-        result.providerId,
-        result.model,
-      );
-
-      return new Response(JSON.stringify({
-        ok: true,
-        word,
-        language,
-        providerId: result.providerId,
-        model: result.model,
-        attemptedUrl: result.attemptedUrl,
-        dataUrl: result.dataUrl,
-        publicUrl: persisted?.publicUrl || null,
-        assetId: persisted?.assetId || null,
-        source: 'generated',
-        persistMode: 'server',
-        persistError: persisted ? null : 'Failed to persist to shared storage',
-      }), {
-        status: 200,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-
-    return new Response(JSON.stringify({
-      error: 'All image providers failed',
-      failures,
-    }), {
-      status: 502,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      },
     });
   } catch (error) {
     return new Response(JSON.stringify({

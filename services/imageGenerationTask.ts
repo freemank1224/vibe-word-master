@@ -1,6 +1,7 @@
 import { getWordsMissingImage } from './dataService';
 import { posOf } from '../utils/wordPartOfSpeech';
-import { supabase } from '../lib/supabaseClient';
+import { requestQueuedWordImage } from './imageGenerationQueue';
+import { imageGenerationNotice, isImageQuotaExhausted } from './imageGenerationFeedback';
 
 let shouldStop = false;
 
@@ -34,21 +35,17 @@ export const generateImagesForMissingWords = async (
 
             let retries = 0;
             let success = false;
+            const requestId = crypto.randomUUID();
 
             while (!success && !shouldStop && retries < 3) {
                  try {
                     logger(`Generating image for: ${word.text}...`);
 
-                    // Edge function handles cache check, generation, upload, and word linking
-                    const { data, error } = await supabase.functions.invoke('image-generate', {
-                        body: { word: word.text, language: word.language || 'en', partOfSpeech: posOf(word) },
+                    const data = await requestQueuedWordImage(word.text, {
+                        language: word.language || 'en', partOfSpeech: posOf(word), expectedUserId: userId, requestId,
                     });
 
-                    if (error) {
-                        throw error;
-                    }
-
-                    if (data?.ok) {
+                    if (data.publicUrl || data.dataUrl) {
                         const source = data.source === 'cache-hit' ? 'cache' : 'generated';
                         logger(`✓ Image ${source} for: ${word.text}`);
                         if (onImageUpdated && data.publicUrl) {
@@ -65,7 +62,13 @@ export const generateImagesForMissingWords = async (
                          await new Promise(resolve => setTimeout(resolve, 5000));
                     }
                 } catch (error: any) {
-                    const isRateLimit = error?.message?.includes('429') || error?.status === 429;
+                    const notice = imageGenerationNotice(error);
+                    if (notice) {
+                        logger(`${notice.zh} / ${notice.en}`);
+                        if (isImageQuotaExhausted(error)) return;
+                        break;
+                    }
+                    const isRateLimit = error?.message?.includes('429') || error?.context?.status === 429 || error?.status === 429;
 
                     if (isRateLimit) {
                          logger(`Rate limit (429) for ${word.text}. Waiting 60s... (Retry ${retries + 1}/3)`);
