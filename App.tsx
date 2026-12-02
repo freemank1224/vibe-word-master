@@ -58,6 +58,8 @@ import { getShanghaiDateString } from './utils/timezone';
 import { WORD_LEARNING_CONFIG } from './config/wordLearningConfig';
 import { useLanguage } from './contexts/LanguageContext';
 import { DailyCompanion } from './components/DailyCompanion';
+import { HomeTour } from './components/HomeTour';
+import { homeMonster, needsWelcome } from './utils/homeWelcome';
 import { DailyReviewReminder, ReviewBadge } from './components/DailyReviewReminder';
 import { createReviewReminderHistory, shouldShowDailyReviewReminder } from './utils/dailyReviewReminder';
 import { useT } from './hooks/useT';
@@ -478,6 +480,11 @@ const App: React.FC = () => {
   const [achievementQueue, setAchievementQueue] = useState<{ achievement: Achievement; coinsAwarded: number }[]>([]);
   const [isReconciled, setIsReconciled] = useState(false);
   const [showAccountPanel, setShowAccountPanel] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const [tourFace, setTourFace] = useState<boolean>();
+  const previewTour = useCallback((face?: boolean, panel = false) => {
+    setTourFace(face); setShowAccountPanel(panel);
+  }, []);
   const [showGlobalLeaderboard, setShowGlobalLeaderboard] = useState(false);
   const [hasOpenedGlobalLeaderboard, setHasOpenedGlobalLeaderboard] = useState(false);
 
@@ -584,6 +591,8 @@ const App: React.FC = () => {
       if (!alive) return;
       const nextUserId = nextSession?.user?.id || null;
       if (authUserIdRef.current !== nextUserId) {
+        setTourOpen(!!nextUserId && needsWelcome(nextSession.user));
+        setTourFace(undefined);
         definitionBackfillControllerRef.current?.abort();
         invalidateUserDataReads();
         authUserIdRef.current = nextUserId;
@@ -1846,11 +1855,24 @@ const App: React.FC = () => {
   };
 
   const reviewDay = getShanghaiDateString(reviewClock);
+  const monster = homeMonster(session?.user.id ?? '', reviewDay);
+  const finishTour = (add: boolean) => {
+    setTourOpen(false); previewTour();
+    try { localStorage.setItem(`welcome-tour:${session.user.id}`, 'done'); } catch {}
+    if (session.user.user_metadata?.welcome_tour !== 'done') {
+      void supabase.auth.updateUser({ data: { welcome_tour: 'done' } }).then(({error}) => {
+        if (error) console.warn('[Welcome] Could not sync tour completion:', error.message);
+      });
+    }
+    window.scrollTo(0, 0);
+    if (add) { setEditingSessionId(null); setMode('INPUT'); }
+    else requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-tour="help"]')?.focus({preventScroll:true}));
+  };
   const reviewDataReady = !loadingData && !dataError
     && loadedDataIdentityRef.current?.userId === dataUserId
     && loadedDataIdentityRef.current?.revision === dataIdentityRevision;
   const reviewBlocked = reviewDay !== loginReviewDay || mode !== 'DASHBOARD' || !!dailyLoginReward || !!pendingCoinReward
-    || !isReconciled || showAccountPanel || showGlobalLeaderboard
+    || tourOpen || !isReconciled || showAccountPanel || showGlobalLeaderboard
     || showQuickTestModal || showGamePickerModal || showDeleteConfirm || !!conflictModal;
   const reviewPending = shouldShowDailyReviewReminder({ userId: dataUserId, day: reviewDay, dueCount: dueWords.length,
     dataReady: reviewDataReady, rewardReady: dailyRewardSettled, blocked: reviewBlocked }, reviewHistoryRef.current);
@@ -2146,7 +2168,7 @@ const App: React.FC = () => {
           <div
             role="button" tabIndex={0} onKeyDown={activatePanelFromKeyboard}
             className="hidden sm:flex items-center gap-2 text-xs font-mono text-text-dark cursor-pointer hover:text-white transition-colors group"
-            onClick={() => setShowAccountPanel(true)}
+            data-tour="account" onClick={() => setShowAccountPanel(true)}
           >
             <span className="material-symbols-outlined text-sm group-hover:text-electric-blue transition-colors">cloud_done</span>
             <span className="group-hover:underline underline-offset-4">{session.user.email}</span>
@@ -2160,6 +2182,8 @@ const App: React.FC = () => {
       <main className="flex-1 p-4 md:p-8 pt-20 md:pt-24 pb-12 md:pb-16 max-w-[1400px] mx-auto w-full relative z-10">
         {mode === 'DASHBOARD' && (
           <Dashboard
+            monster={monster} tourFace={tourFace}
+            onOpenTour={() => setTourOpen(true)}
             stats={getStats()}
             sessions={visibleSessions}
             words={visibleWords}
@@ -2451,7 +2475,7 @@ const App: React.FC = () => {
         )}
 
         {/* Achievement Unlock Modal */}
-        {!dailyLoginReward && !pendingCoinReward && !reviewPending && reviewReminderOwner !== session.user.id && achievementQueue.length > 0 && (
+        {!tourOpen && !dailyLoginReward && !pendingCoinReward && !reviewPending && reviewReminderOwner !== session.user.id && achievementQueue.length > 0 && (
             <AchievementUnlockModal
                 achievement={achievementQueue[0].achievement}
                 coinsAwarded={achievementQueue[0].coinsAwarded}
@@ -2460,7 +2484,7 @@ const App: React.FC = () => {
         )}
 
         {/* Daily Login Reward Modal */}
-        {dailyLoginReward && (
+        {!tourOpen && dailyLoginReward && (
           <DailyLoginRewardModal
             reward={dailyLoginReward}
             onClose={() => setDailyLoginReward(null)}
@@ -2485,6 +2509,7 @@ const App: React.FC = () => {
         <p>{t.footerText}</p>
       </footer>
 
+      {tourOpen && mode === 'DASHBOARD' && <HomeTour key={session.user.id} monster={monster} preview={previewTour} finish={finishTour} />}
       {showAccountPanel && session && (
         <AccountPanel
           user={session.user}
@@ -2956,6 +2981,8 @@ const ImagePreviewModal: React.FC<{
 
 // --- Dashboard Component ---
 const Dashboard: React.FC<{
+  monster: number; tourFace?: boolean;
+  onOpenTour: () => void;
   stats: Record<string, DayStats>,
   sessions: InputSession[],
   words: WordEntry[],
@@ -2974,12 +3001,11 @@ const Dashboard: React.FC<{
   highlightRecentSessions?: boolean,
   onDismissRecentSessionsHighlight?: () => void,
   persistedUnlocks?: Set<string>,
-}> = ({ stats, sessions, words, cachedImageDataUrls = {}, selectedSessionIds, onToggleSessionSelect, onStartInput, onStartTest, onStartEdit, onOpenLibrary, onQuickTest, onOpenGamePicker, onDeleteSessions, onManualSync, syncingSessionId, highlightRecentSessions = false, onDismissRecentSessionsHighlight, persistedUnlocks }) => {
+}> = ({ monster, tourFace, onOpenTour, stats, sessions, words, cachedImageDataUrls = {}, selectedSessionIds, onToggleSessionSelect, onStartInput, onStartTest, onStartEdit, onOpenLibrary, onQuickTest, onOpenGamePicker, onDeleteSessions, onManualSync, syncingSessionId, highlightRecentSessions = false, onDismissRecentSessionsHighlight, persistedUnlocks }) => {
   const { isZh } = useLanguage();
   const tr = (en: string, zh: string) => isZh ? zh : en;
   const t = useT();
   const [carouselIndex, setCarouselIndex] = useState(0);
-  const [dashboardDay] = useState(() => new Date().getDay());
   const [previewImage, setPreviewImage] = useState<{ id: string; text: string; imageSrc: string; sessionId: string } | null>(null);
   const [showAllSessions, setShowAllSessions] = useState(false);
   const recentSessionsRef = useRef<HTMLDivElement>(null);
@@ -3151,25 +3177,33 @@ const Dashboard: React.FC<{
             </div>
           </div>
 
-          <div 
+          <div data-tour="home"
             className="text-center md:text-left flex-1 order-first md:order-last relative"
-            style={{
-              backgroundImage: sessions.length ? `url(/monsterImages/M${dashboardDay}.webp)` : undefined,
-              backgroundRepeat: 'no-repeat',
-              backgroundPosition: 'right top',
-              backgroundSize: 'auto 65%',
-            }}
           >
+            <span className="home-monster" aria-hidden="true">
+              <img src={`/monsterImages/companion/M${monster}-welcome.webp`} alt="" />
+              <img className="monster-reading" src={`/monsterImages/companion/M${monster}-read.webp`} alt="" />
+            </span>
             <h2 className="text-7xl sm:text-9xl font-headline text-electric-blue leading-tight mb-4 relative z-10">
               VOCAB<br/>MONSTER
             </h2>
             <p className="text-xl text-text-dark max-w-xl md:ml-auto relative z-10">{t.dashboardDesc}</p>
+            <button
+              type="button"
+              data-tour="help"
+              onClick={onOpenTour}
+              aria-haspopup="dialog"
+              className="relative z-10 mt-3 inline-flex min-h-10 items-center gap-2 rounded-full border border-electric-blue/35 bg-dark-charcoal px-3 text-sm font-semibold text-electric-blue transition-colors hover:border-electric-blue hover:bg-electric-blue hover:text-dark-charcoal focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-electric-blue"
+            >
+              <span className="material-symbols-outlined text-xl leading-none" aria-hidden="true">lightbulb</span>
+              {tr('Dashboard tour', '首页导览')}
+            </button>
           </div>
         </div>
 
         <div className="flex flex-col lg:flex-row gap-4 md:gap-6">
           <button
-            onClick={onStartInput}
+            data-tour="add" onClick={onStartInput}
             className="flex-1 bg-mid-charcoal border-2 border-electric-green text-electric-green font-headline text-2xl md:text-3xl py-7 md:py-8 px-6 md:px-10 rounded-2xl hover:bg-electric-green hover:text-charcoal transition-all transform hover:-translate-y-1 hover:shadow-2xl flex items-center justify-center gap-4"
           >
             <span className="material-symbols-outlined text-4xl">add_circle</span>
@@ -3178,7 +3212,7 @@ const Dashboard: React.FC<{
 
           {selectedSessionIds.size > 0 ? (
              <button
-                onClick={() => onStartTest(Array.from(selectedSessionIds))}
+                data-tour="test" onClick={() => onStartTest(Array.from(selectedSessionIds))}
                 className="flex-1 bg-electric-blue text-charcoal font-headline text-2xl md:text-3xl py-7 md:py-8 px-6 md:px-10 rounded-2xl hover:bg-white transition-all transform hover:-translate-y-1 hover:shadow-[0_0_20px_rgba(0,240,255,0.4)] flex items-center justify-center gap-4 animate-in fade-in"
              >
                 <span className="material-symbols-outlined text-4xl">checklist</span>
@@ -3187,7 +3221,7 @@ const Dashboard: React.FC<{
           ) : (
              <button
                 className="flex-1 bg-electric-green text-charcoal font-headline text-2xl md:text-3xl py-7 md:py-8 px-6 md:px-10 rounded-2xl hover:bg-electric-blue transition-all transform hover:-translate-y-1 hover:shadow-2xl flex items-center justify-center gap-4"
-                onClick={() => (sessions && sessions.length > 0) ? onQuickTest() : onStartInput()}
+                data-tour="test" onClick={() => (sessions && sessions.length > 0) ? onQuickTest() : onStartInput()}
              >
                 <span className="material-symbols-outlined text-4xl">play_arrow</span>
                 {t.quickTest}
@@ -3195,7 +3229,7 @@ const Dashboard: React.FC<{
           )}
 
           <button
-            onClick={onOpenGamePicker}
+            data-tour="game" onClick={onOpenGamePicker}
             className="flex-1 bg-mid-charcoal border-2 border-electric-purple text-electric-purple font-headline text-2xl md:text-3xl py-7 md:py-8 px-6 md:px-10 rounded-2xl hover:bg-electric-purple hover:text-white transition-all transform hover:-translate-y-1 hover:shadow-[0_0_25px_rgba(187,0,255,0.35)] flex items-center justify-center gap-4"
           >
             <span className="material-symbols-outlined text-4xl">sports_esports</span>
@@ -3268,7 +3302,7 @@ const Dashboard: React.FC<{
           <div className="bg-dark-charcoal/50 p-1 rounded-2xl border border-mid-charcoal/30">
             {sessions.length === 0 ? (
                 <div className="p-12 border-2 border-dashed border-mid-charcoal rounded-xl text-center text-text-dark h-96 flex flex-col items-center justify-center">
-                    <DailyCompanion pose="wait" size={152} />
+                    <DailyCompanion pose="wait" size={152} day={monster} />
                     <p className="my-3">{tr('No study sessions yet.', '还没有学习批次。')}</p>
                     <button className="px-4 py-2 rounded-lg bg-mid-charcoal text-electric-green hover:bg-electric-green hover:text-charcoal" onClick={onStartInput}>{t.addWords}</button>
                 </div>
@@ -3383,7 +3417,7 @@ const Dashboard: React.FC<{
       <div className="lg:col-span-4 flex flex-col gap-4">
         <CalendarView stats={stats} />
 
-        <LeaderboardPanel stats={stats} words={words} />
+        <LeaderboardPanel stats={stats} words={words} tourFace={tourFace} />
 
         <AchievementsPanel words={words} sessions={sessions} dailyStats={stats} persistedUnlocks={persistedUnlocks} className="flex-1" />
       </div>

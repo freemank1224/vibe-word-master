@@ -67,7 +67,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ stats }) => {
   };
 
   return (
-    <div className="bg-light-charcoal p-8 rounded-3xl border border-mid-charcoal shadow-2xl flex flex-col min-h-[500px]">
+    <div data-tour="calendar" className="bg-light-charcoal p-8 rounded-3xl border border-mid-charcoal shadow-2xl flex flex-col min-h-[500px]">
       <div className="flex justify-between items-center mb-8">
         <div className="flex flex-col">
             <h3 className="font-headline text-3xl text-electric-blue tracking-widest uppercase">{t.monthNames[month]}</h3>

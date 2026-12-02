@@ -28,7 +28,7 @@ export const AchievementsPanel: React.FC<AchievementsPanelProps> = ({ words, ses
   const totalCount = stats.length;
 
   return (
-    <div className={`bg-light-charcoal p-6 rounded-2xl border border-mid-charcoal hover:border-mid-charcoal/80 transition-colors flex flex-col ${className}`}>
+    <div data-tour="achievements" className={`bg-light-charcoal p-6 rounded-2xl border border-mid-charcoal hover:border-mid-charcoal/80 transition-colors flex flex-col ${className}`}>
       <div className="flex justify-between items-center mb-6">
         <div className="flex flex-col">
             <h3 className="font-headline text-xl text-electric-blue tracking-widest uppercase"><HoverTranslationText text="Achievements" translation="成就" /></h3>

@@ -122,7 +122,7 @@ export const AccountPanel: React.FC<AccountPanelProps> = ({ user, words, session
         <div data-ui-sound="backdrop" className="absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity" onClick={onClose}></div>
 
         {/* 面板主内容 */}
-        <div className="relative h-full w-full max-w-md bg-dark-charcoal border-l border-mid-charcoal shadow-2xl flex flex-col animate-in slide-in-from-right duration-300">
+        <div data-tour="profile" className="relative h-full w-full max-w-md bg-dark-charcoal border-l border-mid-charcoal shadow-2xl flex flex-col animate-in slide-in-from-right duration-300">
           <AccountPanelHeader
             email={user?.email}
             username={profile?.username}

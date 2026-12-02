@@ -247,6 +247,7 @@ export const signInWithWatcha = async (userInfo: WatchaUserInfo) => {
       options: {
         data: {
           watcha_user_id: userInfo.user_id,
+          welcome_tour: 'pending',
           watcha_nickname: userInfo.nickname,
           watcha_avatar_url: userInfo.avatar_url,
           auth_provider: 'watcha',

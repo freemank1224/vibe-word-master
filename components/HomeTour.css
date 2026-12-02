@@ -1,0 +1,73 @@
+.home-tour[open] {
+  --tour-accent: theme('colors.electric-blue');
+  --tour-blackout: rgb(0 0 0 / 92%);
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: theme('colors.text.light');
+}
+.home-tour[data-stop='add'], .home-tour[data-stop='test'] { --tour-accent: theme('colors.electric-green'); }
+.home-tour[data-stop='game'] { --tour-accent: #da83ff; }
+.home-tour::backdrop { background: transparent; }
+.tour-shade { position: fixed; inset: 0; background: var(--tour-blackout); }
+.tour-ring {
+  position: fixed;
+  pointer-events: none;
+  outline: 3px solid var(--tour-accent);
+  border-radius: 16px;
+  box-shadow: 0 0 0 100vmax var(--tour-blackout);
+}
+.tour-card {
+  position: absolute;
+  width: min(490px, 90vw);
+  max-height: 88dvh;
+  overflow: auto;
+  padding: 22px 26px 24px;
+  background: theme('colors.light-charcoal');
+  border: 2px solid var(--tour-accent);
+  border-radius: 24px;
+  box-shadow: 0 20px 56px #000b, 0 0 25px color-mix(in srgb, var(--tour-accent) 18%, transparent);
+  font-family: theme('fontFamily.body');
+}
+.tour-center { left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.tour-left { left: 4vw; bottom: 5vh; }
+.tour-right { right: 4vw; bottom: 5vh; }
+.tour-footer, .tour-status, .tour-actions, .tour-options { display: flex; align-items: center; gap: 8px; }
+.tour-mascot { display: block; margin-inline: auto; }
+.tour-status { gap: 14px; }
+.tour-count { color: var(--tour-accent); font: 700 15px/1 theme('fontFamily.mono'); }
+.tour-card h2 { color: white; margin: 10px 0 8px; font: 800 clamp(32px, 2.6vw, 40px)/1.15 theme('fontFamily.headline'); }
+.tour-card h2:focus { outline: none; }
+.tour-card p { font-size: 20px; line-height: 1.55; white-space: pre-line; }
+.tour-options { flex-wrap: wrap; margin-top: 14px; }
+.tour-actions button, .tour-options button {
+  padding: 10px 17px;
+  border-radius: 12px;
+  background: theme('colors.mid-charcoal');
+  color: white;
+  font-weight: 700;
+  font-size: 18px;
+}
+.tour-options button { font-size: 16px; padding: 7px 10px; }
+.tour-actions button:last-child, .tour-options button[aria-pressed='true'] { background: var(--tour-accent); color: theme('colors.dark-charcoal'); }
+.tour-center .tour-actions button { min-width: 94px; border: 1px solid currentColor; background: theme('colors.charcoal'); color: var(--tour-accent); }
+.tour-footer { flex-direction: row-reverse; justify-content: space-between; border-top: 1px solid theme('colors.mid-charcoal'); margin-top: 19px; padding-top: 16px; }
+.tour-skip { color: theme('colors.text.light'); font-size: 16px; padding: 8px 0; text-decoration: underline; text-underline-offset: 4px; }
+.tour-actions button:hover, .tour-options button:hover { color: theme('colors.dark-charcoal'); background: white; }
+.tour-card button:focus-visible { outline: 3px solid white; outline-offset: 3px; }
+.home-monster{position:absolute;right:0;top:-1.3rem;width:clamp(72px,7vw,110px);transform-origin:50% 90%;pointer-events:none;animation:monster-peek 6s ease-in-out infinite}
+@keyframes monster-peek{0%,22%,100%{transform:rotate(0)}34%{transform:translateX(-9px) rotate(-12deg)}44%{transform:translateX(-9px) rotate(-5deg) scale(1.04,.96)}54%{transform:translateX(-5px) rotate(-10deg)}73%{transform:rotate(6deg)}82%{transform:scale(1.05,.94)}}
+@media(prefers-reduced-motion:reduce){.home-monster{animation:none}}
+@media(prefers-reduced-motion:no-preference){.landing-monster{transform-origin:50% 90%;animation:monster-peek 6s ease-in-out infinite}}
+.home-monster img{display:block;width:100%}.monster-reading{position:absolute;inset:0;opacity:0}
+@media(prefers-reduced-motion:no-preference){.home-monster img:first-child{animation:monster-wave 12s infinite}.monster-reading{animation:monster-read 12s infinite}}
+@keyframes monster-wave{0%,55%,88%,100%{opacity:1}58%,85%{opacity:0}}
+@keyframes monster-read{0%,55%,88%,100%{opacity:0}58%,85%{opacity:1}}

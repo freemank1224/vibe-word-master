@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { DailyCompanion } from './DailyCompanion';
+import { homeMonster } from '../utils/homeWelcome';
+import { getShanghaiDateString } from '../utils/timezone';
 import { playCompanionSound } from '../utils/companionSound';
 import { LargeWordInput } from './LargeWordInput';
 import { Confetti } from './Confetti';
@@ -159,7 +161,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStart }) => {
                           {isZh ? '中文' : 'EN'}
                         </button>
                     </div>
-                    <DailyCompanion pose="welcome" size={144} className="absolute -top-16 right-2 drop-shadow-lg" />
+                    <DailyCompanion pose="welcome" size={144} day={homeMonster('guest', getShanghaiDateString())} className="landing-monster absolute -top-16 right-2 drop-shadow-lg" />
 
                     <div className="space-y-6">
                         <div className="text-center space-y-2">

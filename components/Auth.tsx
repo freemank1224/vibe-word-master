@@ -48,6 +48,7 @@ export const Auth: React.FC<AuthProps> = ({ onForgotPassword }) => {
           password,
           options: {
             emailRedirectTo: window.location.origin,
+            data: { welcome_tour: 'pending' },
           },
         });
 

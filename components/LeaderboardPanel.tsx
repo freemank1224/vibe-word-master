@@ -7,6 +7,7 @@ import { HoverTranslationText } from './HoverTranslationText';
 import { PuzzleLeaderboardPanel } from './PuzzleLeaderboardPanel';
 
 interface LeaderboardPanelProps {
+  tourFace?: boolean;
   selectedDate?: Date;
   stats?: Record<string, DayStats>;
   words?: any[];
@@ -63,7 +64,7 @@ const getQualificationStatus = (
 };
 
 export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
-  selectedDate,
+  selectedDate, tourFace,
   stats = {},
   words = []
 }) => {
@@ -458,12 +459,12 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
   };
 
   return (
-    <div className="min-h-[420px]" style={{ perspective: '2000px' }}>
+    <div data-tour="ranking" className="min-h-[420px]" style={{ perspective: '2000px' }}>
       <div
         className="relative min-h-[420px] transition-transform duration-700"
         style={{
           transformStyle: 'preserve-3d',
-          transform: isFlipped ? 'rotateY(180deg)' : 'rotateY(0deg)',
+          transform: (tourFace ?? isFlipped) ? 'rotateY(180deg)' : 'rotateY(0deg)',
         }}
       >
         <div
