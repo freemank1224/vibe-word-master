@@ -19,7 +19,11 @@ import {
 } from './services/syncService';
 import { AppMode, ClassicTestConfig, CompletedTestSummary, DayStats, InputSession, PuzzleGameSummary, WordEntry, WordMeaningOption } from './types';
 import { LargeWordInput } from './components/LargeWordInput';
-import { CalendarView } from './components/CalendarView';
+import { CalendarPlanetCard } from './components/CalendarPlanetCard';
+import { creditPlanetReview, creditSavedWords, type PlanetEffort, type PlanetReviewAttempt } from './features/monster-planet/planetEffort';
+import type { PlanetPlaySession } from './features/monster-planet/planetGame';
+import { accountPlanetProfile } from './features/monster-planet/planetSessionStore';
+import { usePlanetSession } from './features/monster-planet/usePlanetSession';
 import { Confetti } from './components/Confetti';
 import { MeaningFlipCard } from './components/MeaningFlipCard';
 import { ManualMeaningDialog } from './components/ManualMeaningDialog';
@@ -59,7 +63,8 @@ import { WORD_LEARNING_CONFIG } from './config/wordLearningConfig';
 import { useLanguage } from './contexts/LanguageContext';
 import { DailyCompanion } from './components/DailyCompanion';
 import { HomeTour } from './components/HomeTour';
-import { homeMonster, needsWelcome } from './utils/homeWelcome';
+import { needsWelcome } from './utils/homeWelcome';
+import { useLocalMonsterDay } from './hooks/useLocalMonsterDay';
 import { DailyReviewReminder, ReviewBadge } from './components/DailyReviewReminder';
 import { createReviewReminderHistory, shouldShowDailyReviewReminder } from './utils/dailyReviewReminder';
 import { useT } from './hooks/useT';
@@ -220,6 +225,8 @@ const App: React.FC = () => {
   const [session, setSession] = useState<any>(null);
   const [showLanding, setShowLanding] = useState(true);
   const [mode, setMode] = useState<AppMode>('DASHBOARD');
+  const planet = usePlanetSession(accountPlanetProfile(session?.user?.id));
+  const [, setPlanetGame] = planet;
   const definitionBackfillInFlightRef = useRef<Set<string>>(new Set());
   const definitionBackfillQueueRef = useRef<Map<string, { text: string; language: string; lexemeId?: string | null }>>(new Map());
   const definitionBackfillCompletedRef = useRef<Set<string>>(new Set());
@@ -612,7 +619,15 @@ const App: React.FC = () => {
         setShowAdminConsole(false); setShowPronunciationMaintenancePanel(false);
         setCachedImageWordIds(new Set()); setCachedImageDataUrls({}); setDataError(null);
         latestWordsRef.current = [];
-        setWords([]); setSessions([]); setDailyStats({}); setMode('DASHBOARD');
+        setWords([]); setSessions([]); setDailyStats({});
+        const entryUrl = new URL(window.location.href);
+        if (nextUserId && entryUrl.searchParams.get('mode') === 'add') {
+          setMode('INPUT');
+          entryUrl.searchParams.delete('mode');
+          window.history.replaceState(window.history.state, '', entryUrl);
+        } else {
+          setMode('DASHBOARD');
+        }
       }
       setSession(nextSession);
       // ─── Daily login reward ────────────────────────────────────
@@ -1245,6 +1260,14 @@ const App: React.FC = () => {
     }
   }, [appendImageGenDebug, session?.user?.id]);
 
+  const awardPlanetEffort = (userId: string, update: (effort: PlanetEffort) => PlanetEffort) => {
+    if (authUserIdRef.current !== userId) return;
+    setPlanetGame(game => {
+      const effort = update(game.effort);
+      return effort === game.effort ? game : { ...game, effort };
+    });
+  };
+
   // Handle Save (New Session or Update Existing)
   const handleSaveSession = async (
     wordList: EditableWord[], 
@@ -1252,6 +1275,9 @@ const App: React.FC = () => {
   ): Promise<'saved' | 'retry' | 'aborted'> => {
     if (!session?.user) return 'aborted';
     const idsToProcess = new Set<string>();
+    const creditedDate = getShanghaiDateString();
+    const creditAddedWords = (additions: { text: string; language?: string | null }[]) =>
+      awardPlanetEffort(session.user.id, effort => creditSavedWords(effort, additions, words, creditedDate));
 
     try {
 
@@ -1298,6 +1324,7 @@ const App: React.FC = () => {
           newWordsSavedCount: newWordsData?.length || 0,
         });
         
+        creditAddedWords(newWordsData.map(({ text, language }) => ({ text, language })));
         newWordsData.forEach((w: any) => idsToProcess.add(w.id));
         updatedWords.forEach(w => idsToProcess.add(w.id));
 
@@ -1309,6 +1336,7 @@ const App: React.FC = () => {
           savedWordsCount: wordsData?.length || 0,
           inputWords: wordList.map(w => w.text),
         });
+        creditAddedWords(wordsData.map(({ text, language }) => ({ text, language })));
         wordsData.forEach((w: any) => idsToProcess.add(w.id));
       }
     } catch (e) {
@@ -1334,6 +1362,7 @@ const App: React.FC = () => {
         const existingWord = w.id ? words.find(ow => ow.id === w.id) : undefined;
         return {
           ...existingWord,
+          planetManual: existingWord?.planetManual ?? !w.id,
           id: w.id || crypto.randomUUID(),
           text: w.text,
           timestamp: existingWord?.timestamp || Date.now(),
@@ -1361,6 +1390,7 @@ const App: React.FC = () => {
       const savedLocally = await saveSessionToLocal(sessionData, wordsData, 'pending', session.user.id);
       if (authUserIdRef.current !== session.user.id) return 'aborted';
       if (!savedLocally) return 'retry';
+      creditAddedWords(wordList.filter(word => !word.id));
 
       // 更新本地状态
       setSessions(prev => {
@@ -1814,12 +1844,13 @@ const App: React.FC = () => {
     setMode('TEST');
   };
 
-  const handleLearningWordUpdate = (id: string, updates: Partial<WordEntry>, attempt?: { result: LearningResult; eventId: string; occurredAt: number }) => {
+  const handleLearningWordUpdate = (id: string, updates: Partial<WordEntry>, attempt?: PlanetReviewAttempt & { result: LearningResult }) => {
     const userId = session?.user?.id;
     const current = latestWordsRef.current.find(word => word.id === id);
     if (!userId || authUserIdRef.current !== userId || !current || !attempt) throw new Error(copy("The learning record is missing its account or answer event.", "学习记录缺少账号或真实作答事件。"));
     try {
-      const updated = persistLearningAttempt(userId, current, attempt.result, attempt.eventId, attempt.occurredAt);
+      const updated = persistLearningAttempt(userId, current, { ...attempt.result, submitted: attempt.submitted, usedDefinition: attempt.usedDefinition }, attempt.eventId, attempt.occurredAt);
+      awardPlanetEffort(userId, effort => creditPlanetReview(effort, current, attempt));
       const next = latestWordsRef.current.map(word => word.id === id ? { ...updated, tags: updates.tags ?? updated.tags } : word);
       latestWordsRef.current = next;
       setWords(next);
@@ -1838,6 +1869,11 @@ const App: React.FC = () => {
     const userId = session?.user?.id;
     if (!userId || authUserIdRef.current !== userId) throw new Error(copy("Please sign in to save learning records.", "请登录后保存学习记录。"));
     const next = recordLearningRound(userId, roundId, occurredAt, results, latestWordsRef.current);
+    const roundWords = new Map(next.filter(word => !word.deleted).map(word => [word.id, word]));
+    awardPlanetEffort(userId, effort => results.reduce((progress, result) => {
+      const word = roundWords.get(result.wordId);
+      return word ? creditPlanetReview(progress, word, { eventId: `${roundId}:${word.id}`, occurredAt, result }) : progress;
+    }, effort));
     latestWordsRef.current = next;
     setWords(next);
     showLocalizedNotification("Progress saved on this device. Syncing in the background.", "学习进度已保存在本机，正在后台同步。", 'success');
@@ -1855,7 +1891,7 @@ const App: React.FC = () => {
   };
 
   const reviewDay = getShanghaiDateString(reviewClock);
-  const monster = homeMonster(session?.user.id ?? '', reviewDay);
+  const monster = useLocalMonsterDay();
   const finishTour = (add: boolean) => {
     setTourOpen(false); previewTour();
     try { localStorage.setItem(`welcome-tour:${session.user.id}`, 'done'); } catch {}
@@ -2158,6 +2194,18 @@ const App: React.FC = () => {
           <GlobalChampionBanner onOpen={() => { setHasOpenedGlobalLeaderboard(true); setShowGlobalLeaderboard(true); }} />
         </div>
         <div className="flex items-center gap-4">
+          {mode === 'DASHBOARD' && (
+            <button
+              type="button"
+              data-tour="help"
+              onClick={() => setTourOpen(true)}
+              aria-haspopup="dialog"
+              className="inline-flex min-h-9 shrink-0 items-center gap-2 rounded-full border border-mid-charcoal px-3 text-sm text-text-light transition-colors hover:border-electric-blue hover:text-electric-blue focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-electric-blue"
+            >
+              <span className="material-symbols-outlined text-lg" aria-hidden="true">lightbulb</span>
+              {copy('Dashboard tour', '首页导览')}
+            </button>
+          )}
           <CoinCounter balance={coinBalance} />
           <ReviewBadge count={dueWords.length} disabled={mode !== 'DASHBOARD'} anchorRef={reviewBadgeRef} onClick={() => {
             if (mode !== 'DASHBOARD' || !dailyRewardSettled || dailyLoginReward || pendingCoinReward || achievementQueue.length) return;
@@ -2182,8 +2230,11 @@ const App: React.FC = () => {
       <main className="flex-1 p-4 md:p-8 pt-20 md:pt-24 pb-12 md:pb-16 max-w-[1400px] mx-auto w-full relative z-10">
         {mode === 'DASHBOARD' && (
           <Dashboard
+            planet={planet}
+            planetUserId={session.user.id}
+            key={session.user.id}
+            tourOpen={tourOpen}
             monster={monster} tourFace={tourFace}
-            onOpenTour={() => setTourOpen(true)}
             stats={getStats()}
             sessions={visibleSessions}
             words={visibleWords}
@@ -2981,8 +3032,9 @@ const ImagePreviewModal: React.FC<{
 
 // --- Dashboard Component ---
 const Dashboard: React.FC<{
-  monster: number; tourFace?: boolean;
-  onOpenTour: () => void;
+  planet: PlanetPlaySession;
+  planetUserId: string;
+  monster: number; tourFace?: boolean; tourOpen: boolean;
   stats: Record<string, DayStats>,
   sessions: InputSession[],
   words: WordEntry[],
@@ -3001,7 +3053,7 @@ const Dashboard: React.FC<{
   highlightRecentSessions?: boolean,
   onDismissRecentSessionsHighlight?: () => void,
   persistedUnlocks?: Set<string>,
-}> = ({ monster, tourFace, onOpenTour, stats, sessions, words, cachedImageDataUrls = {}, selectedSessionIds, onToggleSessionSelect, onStartInput, onStartTest, onStartEdit, onOpenLibrary, onQuickTest, onOpenGamePicker, onDeleteSessions, onManualSync, syncingSessionId, highlightRecentSessions = false, onDismissRecentSessionsHighlight, persistedUnlocks }) => {
+}> = ({ planet, planetUserId, monster, tourFace, tourOpen, stats, sessions, words, cachedImageDataUrls = {}, selectedSessionIds, onToggleSessionSelect, onStartInput, onStartTest, onStartEdit, onOpenLibrary, onQuickTest, onOpenGamePicker, onDeleteSessions, onManualSync, syncingSessionId, highlightRecentSessions = false, onDismissRecentSessionsHighlight, persistedUnlocks }) => {
   const { isZh } = useLanguage();
   const tr = (en: string, zh: string) => isZh ? zh : en;
   const t = useT();
@@ -3102,7 +3154,7 @@ const Dashboard: React.FC<{
         />
       )}
       <div className="lg:col-span-8 flex flex-col gap-10">
-        <div className="flex flex-col md:flex-row items-center gap-10">
+        <div className="flex flex-col md:flex-row items-center gap-10 md:gap-5">
           
           <div className="w-full md:w-80 h-80 flex-shrink-0 relative group order-last md:order-first">
             <div className="absolute -inset-1 bg-gradient-to-r from-electric-blue to-electric-purple rounded-3xl blur opacity-25 group-hover:opacity-50 transition duration-1000 group-hover:duration-200"></div>
@@ -3188,16 +3240,6 @@ const Dashboard: React.FC<{
               VOCAB<br/>MONSTER
             </h2>
             <p className="text-xl text-text-dark max-w-xl md:ml-auto relative z-10">{t.dashboardDesc}</p>
-            <button
-              type="button"
-              data-tour="help"
-              onClick={onOpenTour}
-              aria-haspopup="dialog"
-              className="relative z-10 mt-3 inline-flex min-h-10 items-center gap-2 rounded-full border border-electric-blue/35 bg-dark-charcoal px-3 text-sm font-semibold text-electric-blue transition-colors hover:border-electric-blue hover:bg-electric-blue hover:text-dark-charcoal focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-electric-blue"
-            >
-              <span className="material-symbols-outlined text-xl leading-none" aria-hidden="true">lightbulb</span>
-              {tr('Dashboard tour', '首页导览')}
-            </button>
           </div>
         </div>
 
@@ -3415,7 +3457,7 @@ const Dashboard: React.FC<{
       </div>
 
       <div className="lg:col-span-4 flex flex-col gap-4">
-        <CalendarView stats={stats} />
+        <CalendarPlanetCard key={planetUserId} userId={planetUserId} onStudy={onQuickTest} planet={planet} stats={stats} tourOpen={tourOpen} />
 
         <LeaderboardPanel stats={stats} words={words} tourFace={tourFace} />
 
@@ -4264,7 +4306,7 @@ const InputMode: React.FC<{
   const [isSaving, setIsSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
-  const [companionDay] = useState(() => new Date().getDay());
+  const companionDay = useLocalMonsterDay();
 
   useEffect(() => {
     if (saveFailed && !isSaving) saveButtonRef.current?.focus();

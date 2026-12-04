@@ -1,0 +1,25 @@
+.mp-language {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  background: var(--mp-space);
+  border: 1px solid var(--mp-edge);
+  border-radius: 8px;
+}
+.mp-language button {
+  min-width: 30px;
+  min-height: 25px;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--mp-dim);
+  font-size: 12px;
+  font-weight: 700;
+}
+.mp-language button[aria-pressed="true"] {
+  background: var(--mp-raised);
+  color: var(--mp-blue);
+}
+.mp-language button:hover { color: var(--mp-ink); }
+.mp-language button:focus-visible { position: relative; z-index: 1; }

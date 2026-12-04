@@ -1,3 +1,4 @@
+import { useLocalMonsterDay } from '../hooks/useLocalMonsterDay';
 import { playInteractionSound } from '../utils/companionSound';
 import { DailyCompanion } from './DailyCompanion';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -33,7 +34,7 @@ const loadImage = (url: string | null) => new Promise<boolean>((resolve) => {
 const PuzzleGameMode: React.FC<PuzzleGameModeProps> = ({ allWords, sessions, onComplete, onCancel }) => {
   const { language, isZh } = useLanguage();
   const t = (en: string, zh: string) => isZh ? zh : en;
-  const [companionDay, setCompanionDay] = useState(() => new Date().getDay());
+  const companionDay = useLocalMonsterDay();
   const [phase, setPhase] = useState<PuzzleGamePhase>('INTRO');
   const [cards, setCards] = useState<PuzzlePracticeCard[]>([]);
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
@@ -135,7 +136,6 @@ const PuzzleGameMode: React.FC<PuzzleGameModeProps> = ({ allWords, sessions, onC
   };
 
   const prepareGame = async (practiceWords?: WordEntry[], reuseSelection = false) => {
-    setCompanionDay(new Date().getDay());
     if (!practiceWords && !reuseSelection && candidateCount < 9) return;
     const generation = ++generationRef.current;
     changePhase('PREPARING'); setPreparationError(null); setResult(null); setSaveStatus('idle');

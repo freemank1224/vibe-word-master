@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, type CSSProperties } from 'react';
+import { useLocalMonsterDay } from '../hooks/useLocalMonsterDay';
 import './DailyCompanion.css';
 
 export type CompanionPose = 'welcome' | 'think' | 'read' | 'calendar' | 'celebrate' | 'reward' | 'wait';
@@ -8,6 +9,7 @@ interface DailyCompanionProps {
   size?: number;
   cue?: string | number;
   day?: number;
+  imageSrc?: string;
   className?: string;
   still?: boolean;
   gesture?: 'nod';
@@ -33,13 +35,13 @@ function isBehindDialog(image: HTMLImageElement) {
     .some(dialog => dialog.getClientRects().length > 0);
 }
 
-export function DailyCompanion({ pose, size = 72, day, cue, className = '', still = false, gesture }: DailyCompanionProps) {
-  const [entryDay] = useState(() => new Date().getDay());
-  const character = day ?? entryDay;
+export function DailyCompanion({ pose, size = 72, day, imageSrc, cue, className = '', still = false, gesture }: DailyCompanionProps) {
+  const weekday = useLocalMonsterDay();
+  const character = day ?? weekday;
   const imageRef = useRef<HTMLImageElement>(null);
-  const src = pose === 'think'
+  const src = imageSrc ?? (pose === 'think'
     ? `/monsterImages/meaning/M${character}-think.webp`
-    : `/monsterImages/companion/M${character}-${pose}.webp`;
+    : `/monsterImages/companion/M${character}-${pose}.webp`);
 
   useEffect(() => {
     const image = imageRef.current;

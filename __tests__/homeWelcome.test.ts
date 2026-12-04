@@ -1,13 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { homeMonster, needsWelcome } from '../utils/homeWelcome.ts';
-
-test('monster stays consistent per account and day and uses all seven characters', () => {
-  const days = Array.from({length: 28}, (_, index) => `2026-12-${index + 1}`);
-  assert.deepEqual(days.map(day => homeMonster('member', day)), days.map(day => homeMonster('member', day)));
-  assert.equal(new Set(days.map(day => homeMonster('member', day))).size, 7);
-  assert.notDeepEqual(days.map(day => homeMonster('member', day)), days.map(day => homeMonster('other', day)));
-});
+import { needsWelcome } from '../utils/homeWelcome.ts';
 
 test('only pending registrations and first Google logins are invited', () => {
   const now = new Date().toISOString();

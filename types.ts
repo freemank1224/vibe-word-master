@@ -10,6 +10,7 @@ export interface WordMeaningOption {
 export interface WordEntry {
   id: string;
   text: string;
+  planetManual?: boolean; // Provenance of a word created through the manual editor.
   timestamp: number; // Date.now() when added
   sessionId: string;
   correct: boolean;

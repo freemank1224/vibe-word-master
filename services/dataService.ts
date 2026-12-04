@@ -467,6 +467,14 @@ const loadUserData = async (userId: string, { assertCurrent }: UserReadContext) 
 // library snapshot with a save/delete/sync completion that requires a new read.
 export const fetchUserData = (userId: string) => readForCurrentIdentity(context => loadUserData(userId, context));
 
+async function insertManualWords(rows: Record<string, unknown>[]) {
+  const write = (items: Record<string,unknown>[]) => supabase.from('words').insert(items).select();
+  const result = await write(rows);
+  if (!result.error || !['42703','PGRST204'].includes(result.error.code) ||
+      !result.error.message.includes('planet_manual')) return result;
+  return write(rows.map(({ planet_manual: _source, ...original }) => original));
+}
+
 export const saveSessionData = async (
   userId: string, 
   targetCount: number, 
@@ -522,6 +530,7 @@ export const saveSessionData = async (
       definition_en: w.definition_en || null,
       meaning_options: w.meaning_options || [],
       selected_meaning_key: w.selected_meaning_key || null,
+      planet_manual: true,
       tags: [libraryTag]
     });
   }
@@ -530,14 +539,8 @@ export const saveSessionData = async (
   let wordsData = [];
   if (wordsPayload.length > 0) {
     const { data, error: wordsError } = await executeWordsMutationWithCompatibility<Record<string, unknown>[]>(
-      () => supabase
-        .from('words')
-        .insert(wordsPayload)
-        .select(),
-      () => supabase
-        .from('words')
-        .insert(wordsPayload.map(stripMeaningFields))
-        .select(),
+      () => insertManualWords(wordsPayload),
+      () => insertManualWords(wordsPayload.map(stripMeaningFields)),
       'saveSessionData.insert',
       wordsPayload.some(word => word.meaning_options.length > 1),
     );
@@ -636,20 +639,15 @@ export const modifySession = async (
               definition_en: w.definition_en || null,
               meaning_options: w.meaning_options || [],
               selected_meaning_key: w.selected_meaning_key || null,
+                planet_manual: true,
                 tags: [libraryTag]
             });
         }
 
         if (wordsPayload.length > 0) {
           const { data, error: insError } = await executeWordsMutationWithCompatibility<Record<string, unknown>[]>(
-            () => supabase
-              .from('words')
-              .insert(wordsPayload)
-              .select(),
-            () => supabase
-              .from('words')
-              .insert(wordsPayload.map(stripMeaningFields))
-              .select(),
+            () => insertManualWords(wordsPayload),
+            () => insertManualWords(wordsPayload.map(stripMeaningFields)),
             'modifySession.insert',
             wordsPayload.some(word => word.meaning_options.length > 1),
           );

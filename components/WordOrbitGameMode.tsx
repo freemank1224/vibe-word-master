@@ -1,3 +1,4 @@
+import { useLocalMonsterDay } from '../hooks/useLocalMonsterDay';
 import { playInteractionSound } from '../utils/companionSound';
 import { DailyCompanion } from './DailyCompanion';
 import React, { useEffect, useRef, useState } from 'react';
@@ -28,7 +29,7 @@ export default function WordOrbitGameMode({ allWords, sessions, onComplete, onCa
   const { language, isZh } = useLanguage();
   const t = (zh: string, en: string) => isZh ? zh : en;
   const game = useRef(createWordOrbitState([], '', Date.now()));
-  const [companionDay, setCompanionDay] = useState(() => new Date().getDay());
+  const companionDay = useLocalMonsterDay();
   const [view, setView] = useState(game.current);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -238,7 +239,6 @@ export default function WordOrbitGameMode({ allWords, sessions, onComplete, onCa
     }
     function start(questions: WordOrbitQuestion[]) {
       if (!questions.length) return;
-      setCompanionDay(new Date().getDay());
       action = null; queued = null; worldTime = 0; burstUntil = 0; burstMessage = null;
       if (burst.current) burst.current.textContent = '';
       composing.current = false;

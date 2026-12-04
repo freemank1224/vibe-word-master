@@ -63,11 +63,22 @@
 .tour-skip { color: theme('colors.text.light'); font-size: 16px; padding: 8px 0; text-decoration: underline; text-underline-offset: 4px; }
 .tour-actions button:hover, .tour-options button:hover { color: theme('colors.dark-charcoal'); background: white; }
 .tour-card button:focus-visible { outline: 3px solid white; outline-offset: 3px; }
-.home-monster{position:absolute;right:0;top:-1.3rem;width:clamp(72px,7vw,110px);transform-origin:50% 90%;pointer-events:none;animation:monster-peek 6s ease-in-out infinite}
+.home-monster {
+  position: absolute;
+  top: -2.125rem;
+  right: -.875rem;
+  height: 65%;
+  aspect-ratio: 1;
+  transform-origin: 50% 90%;
+  pointer-events: none;
+}
 @keyframes monster-peek{0%,22%,100%{transform:rotate(0)}34%{transform:translateX(-9px) rotate(-12deg)}44%{transform:translateX(-9px) rotate(-5deg) scale(1.04,.96)}54%{transform:translateX(-5px) rotate(-10deg)}73%{transform:rotate(6deg)}82%{transform:scale(1.05,.94)}}
-@media(prefers-reduced-motion:reduce){.home-monster{animation:none}}
-@media(prefers-reduced-motion:no-preference){.landing-monster{transform-origin:50% 90%;animation:monster-peek 6s ease-in-out infinite}}
-.home-monster img{display:block;width:100%}.monster-reading{position:absolute;inset:0;opacity:0}
-@media(prefers-reduced-motion:no-preference){.home-monster img:first-child{animation:monster-wave 12s infinite}.monster-reading{animation:monster-read 12s infinite}}
+.home-monster img { display: block; width: 100%; }
+.monster-reading { position: absolute; inset: 0; opacity: 0; }
+@media(prefers-reduced-motion:no-preference){
+  .home-monster,.landing-monster { transform-origin:50% 90%; animation:monster-peek 6s ease-in-out infinite; }
+  .home-monster img:first-child { animation:monster-wave 12s infinite; }
+  .monster-reading { animation:monster-read 12s infinite; }
+}
 @keyframes monster-wave{0%,55%,88%,100%{opacity:1}58%,85%{opacity:0}}
 @keyframes monster-read{0%,55%,88%,100%{opacity:0}58%,85%{opacity:1}}

@@ -1,0 +1,13 @@
+.mp-cloud-duel { display: grid; gap: 12px; padding-block: 4px 18px; border-bottom: 1px solid var(--mp-edge); }
+.mp-cloud-duel h3, .mp-cloud-duel dt { overflow-wrap: anywhere; }
+.mp-cloud-duel .mp-duel-date { font-size: 12px; color: var(--mp-dim); }
+.mp-duel-date time { color: var(--mp-ink); font-family: var(--mp-mono); white-space: nowrap; }
+.mp-cloud-duel .mp-stakes > div { min-width: 0; }
+.mp-cloud-scores { display: flex; border-block: 1px solid var(--mp-edge); }
+.mp-cloud-scores > div { flex: 1; min-width: 0; padding: 7px 10px 7px 0; }
+.mp-cloud-scores dt { color: var(--mp-dim); font-size: 12px; }
+.mp-cloud-scores dd { color: var(--mp-blue); font: 400 26px/1.2 'Bebas Neue', Impact, sans-serif; }
+.mp-cloud-scores > div + div dd { color: #bda7ff; }
+.mp-duel-rules summary { width: fit-content; color: var(--mp-dim); font-size: 12px; font-weight: 600; cursor: pointer; }
+.mp-duel-rules summary:focus-visible { outline: 2px solid var(--mp-blue); outline-offset: 3px; }
+.mp-duel-rules p { padding-top: 6px; }

@@ -1,3 +1,4 @@
+import { getLocalMonsterDay } from './localMonsterDay.ts';
 import type { InteractionCue } from './interactionSounds';
 
 export type CompanionSound = 'peek' | 'page' | 'happy' | 'hello' | 'sparkle' | 'rest';
@@ -230,7 +231,7 @@ function playSound(cue: CompanionSound | InteractionCue, day: number, channel: S
   }
 }
 
-export function playCompanionSound(cue: CompanionSound, day = new Date().getDay()): void {
+export function playCompanionSound(cue: CompanionSound, day = getLocalMonsterDay()): void {
   playSound(cue, day, companion);
 }
 

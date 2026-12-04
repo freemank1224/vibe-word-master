@@ -520,11 +520,14 @@ const syncSessionWords = async (userId: string, session: InputSession, words: Wo
     await assertCurrentUser(userId);
     // ON CONFLICT DO NOTHING is race-safe: an existing word and its FK-linked
     // learning events are never deleted, replaced, or given a stale snapshot.
-    const { error: insertError } = await supabase.from('words').upsert(
-      batch.map(word => newWordRow(userId, session.id, word)),
-      { onConflict: 'id', ignoreDuplicates: true },
-    );
-    if (insertError) throw insertError;
+    const rows = batch.map(word => newWordRow(userId, session.id, word));
+    const insert = (items: Record<string,unknown>[]) =>
+      supabase.from('words').upsert(items, { onConflict: 'id', ignoreDuplicates: true });
+    let result = await insert(rows);
+    if (result.error && ['42703','PGRST204'].includes(result.error.code) && result.error.message.includes('planet_manual')) {
+      result = await insert(rows.map(({ planet_manual: _source, ...original }) => original));
+    }
+    if (result.error) throw result.error;
     for (let index = 0; index < batch.length; index += 4) {
       await assertCurrentUser(userId);
       await Promise.all(batch.slice(index, index + 4).map(async word => {

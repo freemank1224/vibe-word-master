@@ -14,6 +14,8 @@ export interface LearningEvent {
   score?: number;
   error_delta?: number;
   snapshot?: LearningPatch;
+  submitted?: boolean;
+  used_definition?: boolean;
 }
 export interface LearningReplayWord {
   word_id: string;
@@ -68,12 +70,25 @@ export function normalizeLearningEvent(value: unknown): LearningEvent {
       event[output] = number;
     }
   }
+  for (const key of ['submitted', 'used_definition'] as const) {
+    if (value[key] !== undefined) {
+      if (typeof value[key] !== 'boolean') throw new Error('学习事件的作答记录无效。');
+      event[key] = value[key];
+    }
+  }
   if (event.kind === 'legacy_snapshot') event.snapshot = normalizeLearningPatch(value.snapshot);
   return event;
 }
 
 export function sameLearningEvent(left: LearningEvent, right: LearningEvent): boolean {
-  return JSON.stringify(normalizeLearningEvent(left)) === JSON.stringify(normalizeLearningEvent(right));
+  const a = normalizeLearningEvent(left), b = normalizeLearningEvent(right);
+  // Published review projections predating planet receipts do not echo these optional fields.
+  for (const key of ['submitted', 'used_definition'] as const) {
+    if (a[key] !== undefined && b[key] !== undefined && a[key] !== b[key]) return false;
+    delete a[key];
+    delete b[key];
+  }
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 export function parseLearningReplay(value: unknown): LearningReplayWord[] {

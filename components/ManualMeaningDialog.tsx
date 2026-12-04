@@ -1,3 +1,4 @@
+import { useLocalMonsterDay } from '../hooks/useLocalMonsterDay';
 import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { normalizeChineseMeaning } from '../utils/chineseMeaning';
@@ -24,7 +25,7 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel, 
   const { isZh } = useLanguage();
   const tr = (en: string, zh: string) => isZh ? zh : en;
   const soundEnabled = useSyncExternalStore(subscribeCompanionSound, companionSoundEnabled, companionSoundEnabled);
-  const [day] = useState(() => new Date().getDay());
+  const day = useLocalMonsterDay();
   const [drafts, setDrafts] = useState(initialDrafts);
   const [page, setPage] = useState(0);
   const [showIssue, setShowIssue] = useState(false);
@@ -42,7 +43,7 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel, 
     dialog.showModal();
     (posRef.current?.value ? meaningRef.current : posRef.current)?.focus();
     let open = true;
-    queueMicrotask(() => { if (open && dialog.open) playCompanionSound('peek', day); });
+    queueMicrotask(() => { if (open && dialog.open) playCompanionSound('peek'); });
     return () => {
       open = false;
       dialog.close();
@@ -50,7 +51,7 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel, 
         opener.focus({ preventScroll: true });
       }
     };
-  }, [day]);
+  }, []);
 
   const issue = getManualMeaningIssue(drafts, initialDrafts);
   const pageIssue = showIssue && issue?.index === page ? issue : null;

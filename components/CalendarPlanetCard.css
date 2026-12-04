@@ -1,0 +1,161 @@
+.calendar-planet-card {
+  position: relative;
+  width: 100%;
+  perspective: 1250px;
+  isolation: isolate;
+}
+
+/* The calendar remains in normal flow and determines the height on both faces. */
+.calendar-planet-rotor {
+  position: relative;
+  transform-style: preserve-3d;
+  transition: transform .6s cubic-bezier(.42, 0, .18, 1);
+}
+.calendar-planet-card[data-face="planet"] .calendar-planet-rotor { transform: rotateY(180deg); }
+.calendar-planet-front, .calendar-planet-back { backface-visibility: hidden; }
+.calendar-planet-front { transform: rotateY(0); }
+.calendar-planet-front[inert], .calendar-planet-back[inert] { pointer-events: none; }
+.calendar-planet-card[data-tour-active] .calendar-planet-rotor { transition: none; }
+
+.calendar-planet-back {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  transform: rotateY(180deg);
+  overflow: hidden;
+  border-radius: 1.5rem;
+  border: 1px solid #3a3a52;
+  color: #e4e4f0;
+  background:
+    radial-gradient(ellipse at 8% 4%, #2c2c42, transparent 62%),
+    #1a1a2e;
+  box-shadow: 0 25px 50px -12px #0008;
+}
+.calendar-planet-back::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle at 21px 33px, #e4e4f073 .7px, transparent 1px),
+    radial-gradient(circle at 59px 76px, #00f0ff33 .7px, transparent 1px);
+  background-size: 113px 97px, 157px 131px;
+}
+.calendar-planet-heading {
+  position: relative;
+  padding: 25px 96px 0 26px;
+  line-height: 1;
+}
+.calendar-planet-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #9a9ab5;
+  font: 700 11px/1.35 "Space Mono", ui-monospace, monospace;
+  text-transform: uppercase;
+  letter-spacing: .12em;
+}
+.calendar-planet-kicker::before {
+  content: "";
+  width: 12px;
+  height: 2px;
+  background: #2ee67c;
+}
+.calendar-planet-heading h3 {
+  margin: 5px 0 0;
+  color: #00f0ff;
+  font: 500 clamp(34px, 2.8vw, 42px)/1.05 "Bebas Neue", Impact, "Arial Narrow", sans-serif;
+  text-transform: uppercase;
+  letter-spacing: .045em;
+}
+.calendar-planet-mini {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  margin: 2px 6px 0;
+}
+.calendar-planet-ranking {
+  position: relative;
+  margin: 0 25px 27px;
+  flex: none;
+}
+.calendar-planet-open {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  text-align: left;
+  cursor: grab;
+  user-select: none;
+}
+.calendar-planet-open-label {
+  position: absolute;
+  top: 36px;
+  right: 24px;
+  cursor: zoom-in;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid #00f0ff80;
+  border-radius: 999px;
+  color: #00f0ff;
+  background: #0f0f20;
+  font: 600 12px/1.25 Lexend, system-ui, sans-serif;
+}
+.calendar-planet-open-label span { font-size: 17px; line-height: 1; }
+.calendar-planet-open:hover .calendar-planet-open-label,
+.calendar-planet-open:focus-visible .calendar-planet-open-label { background: #00f0ff; color: #1a1a2e; border-color: #00f0ff; }
+.calendar-planet-open:focus-visible { outline: 2px solid #00f0ff; outline-offset: -4px; }
+
+.calendar-planet-switch {
+  position: absolute;
+  right: 16px;
+  bottom: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  color: #9a9ab5;
+  font: 500 10px/1.35 "Space Mono", ui-monospace, monospace;
+}
+.calendar-planet-switch:hover, .calendar-planet-switch:focus-visible { color: #00f0ff; background: #3a3a52; }
+.calendar-planet-switch:focus-visible { outline: 2px solid #00f0ff; }
+.calendar-planet-pips { display: inline-flex; align-items: center; gap: 3px; }
+.calendar-planet-pips i { width: 4px; height: 4px; border-radius: 50%; background: #9a9ab580; }
+.calendar-planet-card[data-face="calendar"] .calendar-planet-pips i:first-child,
+.calendar-planet-card[data-face="planet"] .calendar-planet-pips i:last-child { background: #00f0ff; }
+
+.calendar-planet-dialog {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: #e4e4f0;
+}
+.calendar-planet-dialog[open] { display: grid; place-items: center; }
+.calendar-planet-dialog::backdrop { background: #0f0f20cf; backdrop-filter: blur(5px); }
+.calendar-planet-dialog-frame {
+  width: min(1320px, 92vw);
+  height: min(880px, 89vh);
+  overflow: hidden;
+  border: 1px solid #3a3a52;
+  border-radius: 24px;
+  background: #1a1a2e;
+  box-shadow: 0 28px 100px #0009;
+}
+body:has(.calendar-planet-dialog[open]) { overflow: hidden; }
+
+@media (prefers-reduced-motion: reduce) {
+  .calendar-planet-rotor { transition: none; }
+}

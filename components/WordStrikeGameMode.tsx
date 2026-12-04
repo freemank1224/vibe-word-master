@@ -1,3 +1,4 @@
+import { useLocalMonsterDay } from '../hooks/useLocalMonsterDay';
 import { DailyCompanion } from './DailyCompanion';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -138,7 +139,7 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
   // React state — low-frequency HUD aggregates only
   // ----------------------------------------------------------------
   const { isZh } = useLanguage();
-  const [companionDay, setCompanionDay] = useState(() => new Date().getDay());
+  const companionDay = useLocalMonsterDay();
   const [phase, setPhase] = useState<WordStrikePhase>('INTRO');
   const [selectionMode, setSelectionMode] = useState<'smart' | 'random'>('random');
   const [selectionOverlapRate, setSelectionOverlapRate] = useState(0);
@@ -289,7 +290,6 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
   // ----------------------------------------------------------------
 
   const prepareGame = async () => {
-    setCompanionDay(new Date().getDay());
     if (!canPrepare) return;
 
     setPreparationError(null);
@@ -741,11 +741,6 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
 
     const renderer = new WordStrikeRenderer(canvas);
     rendererRef.current = renderer;
-    // Daily MONSTER mans the turret: top-down strike keyframes first, the
-    // legacy front-view webp as mid-tier fallback (drawn upright, only the
-    // gun swings), vector blob last. Every slot fails independently.
-    renderer.setMonsterFrames(getWordStrikeSpritePaths(companionDay));
-    renderer.setMonsterImage(`/monsterImages/M${companionDay}.webp`);
     renderer.setBackgroundImage(WORD_STRIKE_BG_SRC);
     renderer.setBlockTextures(WORD_STRIKE_BLOCK_SRCS);
 
@@ -766,7 +761,13 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
       rendererRef.current = null;
       void stopCurrentAudio();
     };
-  }, [clearTrackedTimers, companionDay]);
+  }, [clearTrackedTimers]);
+
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    renderer?.setMonsterFrames(getWordStrikeSpritePaths(companionDay));
+    renderer?.setMonsterImage(`/monsterImages/M${companionDay}.webp`);
+  }, [companionDay]);
 
   // ----------------------------------------------------------------
   // rAF loop — only while PLAYING

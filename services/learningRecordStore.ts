@@ -4,6 +4,8 @@ import type { LearningEvent, LearningPatch, LearningReplayWord } from './learnin
 export type { LearningPatch } from './learningReplay.ts';
 
 export interface LearningResult {
+  submitted?: boolean;
+  usedDefinition?: boolean;
   wordId: string;
   status: 'correct' | 'incorrect' | 'skipped' | 'unattempted';
   hintUsed: boolean;
@@ -121,6 +123,7 @@ function resultEvent(result: LearningResult, eventId: string, occurredAt: number
     event_id: eventId, word_id: result.wordId, occurred_at: occurredAt, kind: 'answer',
     outcome: result.status === 'incorrect' ? 'incorrect' : result.hintUsed || result.hadMistake ? 'assisted' : 'independent',
     duration_ms: result.durationMs ?? null, score: result.score, error_delta: result.errorDelta,
+    submitted: result.submitted ?? true, used_definition: result.usedDefinition ?? false,
   });
 }
 

@@ -1,3 +1,4 @@
+import { useLocalMonsterDay } from '../hooks/useLocalMonsterDay';
 import './TestModeV2.css';
 import { DailyCompanion } from './DailyCompanion';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -14,7 +15,7 @@ import { Confetti } from './Confetti';
 import { MeaningFlipCard } from './MeaningFlipCard';
 import { HoverTranslationText } from './HoverTranslationText';
 import { useLanguage } from '../contexts/LanguageContext';
-import { wordMeaningForLanguage } from '../utils/wordMeaningLocale';
+import { chineseWordMeaning, wordMeaningForLanguage } from '../utils/wordMeaningLocale';
 import { useT } from '../hooks/useT';
 import { forEachWithConcurrency, latestTestWordMeaning, preloadHintImage } from '../services/testPreparation';
 import { WORD_LEARNING_CONFIG } from '../config/wordLearningConfig';
@@ -28,7 +29,7 @@ interface TestModeV2Props {
   onComplete: (summary: CompletedTestSummary) => void | Promise<void>;
   onSaveComplete?: (summary: CompletedTestSummary) => Promise<void>;
   onCancel: () => void;
-  onUpdateWord?: (id: string, updates: Partial<WordEntry>, attempt: { result: LearningResult; eventId: string; occurredAt: number }) => void;
+  onUpdateWord?: (id: string, updates: Partial<WordEntry>, attempt: { result: LearningResult; eventId: string; occurredAt: number; submitted: boolean; usedDefinition: boolean }) => void;
 }
 
 type TestPhase = 'TESTING' | 'REVIEW_SUMMARY' | 'REVIEW_DRILL' | 'REVIEW_CONFIRM' | 'REVIEW_INSTANT_TEST' | 'FINAL_RESULT';
@@ -200,7 +201,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
 }) => {
     const t = useT();
     const { isZh } = useLanguage();
-  const [companionDay, setCompanionDay] = useState(() => new Date().getDay());
+  const companionDay = useLocalMonsterDay();
   const [phase, setPhase] = useState<TestPhase>('TESTING');
   const [coverage, setCoverage] = useState(100);
   const [tempCoverage, setTempCoverage] = useState(100);
@@ -220,6 +221,8 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     const [completionSaveError, setCompletionSaveError] = useState(false);
     const attemptTimesRef = useRef(new Map<string, number>());
     const recordedAttemptsRef = useRef(new Set<string>());
+    const lastSubmissionKey = useRef('');
+    const lastDefinitionKey = useRef('');
     const [currentWordStartTime, setCurrentWordStartTime] = useState<number>(0);
     const [completedSessionTimeMs, setCompletedSessionTimeMs] = useState<number>(0);
     const [currentWordElapsedMs, setCurrentWordElapsedMs] = useState<number>(0);
@@ -939,7 +942,8 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
               consecutive_correct: newConsecutiveCorrect,
               tags: newTags
           }, {
-              eventId, occurredAt: reviewedAt,
+              eventId, occurredAt: reviewedAt, submitted: lastSubmissionKey.current === eventId,
+              usedDefinition: lastDefinitionKey.current === eventId,
               result: { wordId: currentWordSnapshot.id, status: success ? 'correct' : 'incorrect',
                 hintUsed: hasUsedHintSnapshot, hadMistake: currentAttempts > 0 || isRevealed,
                 durationMs: wordDurationMs, score, errorDelta: errorCountDelta },
@@ -1089,6 +1093,11 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
 
       const normalizedInput = inputValue.trim().toLowerCase();
       const normalizedTarget = currentWord.text.trim().toLowerCase();
+      if (normalizedInput) {
+        const key = `${roundIdRef.current}:${currentIndex}:${currentWord.id}`;
+        lastSubmissionKey.current = key;
+        if (showChineseHint && chineseWordMeaning(latestTestWordMeaning(currentWord, allWords))) lastDefinitionKey.current = key;
+      }
 
       if (normalizedInput === normalizedTarget) {
           const resolvedDurationMs = currentWordStartTime > 0 ? Math.max(0, Date.now() - currentWordStartTime) : 0;
@@ -1446,7 +1455,6 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                                 setIsSelectionConfirmed(true);
                             } else {
                                 const now = Date.now();
-                                setCompanionDay(new Date(now).getDay());
                                 setIsStarted(true);
                                 roundIdRef.current = crypto.randomUUID();
                                 completedAtRef.current = null;
@@ -1964,7 +1972,10 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                           <div className="h-8 w-[1px] bg-white/5" />
                           
                           <button 
-                                                            onClick={() => setShowChineseHint(prev => !prev)}
+                              onClick={() => {
+                                if (chineseWordMeaning(meaningWord)) lastDefinitionKey.current = `${roundIdRef.current}:${currentIndex}:${currentWord.id}`;
+                                setShowChineseHint(!showChineseHint);
+                              }}
                               className="group flex flex-col items-center gap-2 transition-all"
                                                             aria-pressed={showChineseHint}
                                                             title={isZh ? (showChineseHint ? '隐藏释义' : '显示释义') : (showChineseHint ? 'Hide definition' : 'Show definition')}
