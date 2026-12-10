@@ -1935,7 +1935,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
             </div>
 
             {/* Action Zone */}
-            <div className="w-full max-w-4xl px-4 flex flex-col items-center">
+            <div className="w-full max-w-4xl px-4 md:px-0 flex flex-col items-center">
                 {/* Attempt Indicators */}
                 {!isRevealed && feedback !== 'CORRECT' && (
                     <div className="flex gap-3 mb-2 animate-in fade-in slide-in-from-bottom-2 duration-500">
@@ -1958,6 +1958,8 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                       onChange={handleTypingChange}
                       onEnter={checkAnswer}
                       ariaLabel={isZh ? '输入单词' : 'Type the word'}
+                      fillWidth
+                      maxWidth="100%"
                       disabled={feedback === 'CORRECT' || isRevealed}
                       status={feedback === 'CORRECT' ? 'correct' : feedback === 'WRONG' ? 'wrong' : 'idle'}
                       showWordBlocks={hintLevel >= 1}
@@ -2024,7 +2026,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                 </div>
 
                                 {!isRevealed && feedback !== 'CORRECT' && (
-                                    <p className="mt-5 text-[10px] font-mono uppercase tracking-[0.24em] text-gray-600"><HoverTranslationText text="Press Enter to check answer" translation="按 Enter 检查答案" /></p>
+                                    <p className="mt-5 md:mt-2 text-[10px] font-mono uppercase tracking-[0.24em] text-gray-600"><HoverTranslationText text="Press Enter to check answer" translation="按 Enter 检查答案" /></p>
                                 )}
             </div>
 

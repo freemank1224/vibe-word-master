@@ -17,16 +17,16 @@
   }
 
   .test-answer-stage [data-input-variant='default'] {
-    height: clamp(144px, 17vh, 188px);
-  }
-
-  .test-answer-stage [data-input-variant='default'] :is(input, span[aria-hidden='true']) {
-    font-size: clamp(54px, 9vh, 100px);
-    line-height: 1.1;
+    --answer-font-size: clamp(4.75rem, 11vh, 8rem);
+    --answer-line-height: 1.4;
+    /* Room for the full line, field padding and the hint markers below it. */
+    height: calc(var(--answer-font-size) * var(--answer-line-height) + 3.5rem);
   }
 
   .test-answer-stage [data-input-variant='default'] input {
-    padding-block: 20px;
+    font-size: var(--answer-font-size);
+    line-height: var(--answer-line-height);
+    padding-block: .875rem;
   }
 
   .test-answer-stage .lwi-word-blocks {
@@ -34,6 +34,6 @@
   }
 
   .test-answer-stage .test-answer-actions {
-    margin-top: 16px;
+    margin-top: 12px;
   }
 }
