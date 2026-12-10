@@ -1,7 +1,6 @@
 import React from 'react';
 import { HoverTranslationText } from '../HoverTranslationText';
 import { useLanguage } from '../../contexts/LanguageContext';
-import { ToggleSwitch } from '../ToggleSwitch';
 import { useT } from '../../hooks/useT';
 
 interface AccountPanelHeaderProps {
@@ -19,7 +18,7 @@ export const AccountPanelHeader: React.FC<AccountPanelHeaderProps> = ({
   onClose,
   onEditProfile,
 }) => {
-  const { isZh, toggleLanguage } = useLanguage();
+  const { isZh } = useLanguage();
   const t = useT();
 
   const displayName = username || email;
@@ -75,25 +74,9 @@ export const AccountPanelHeader: React.FC<AccountPanelHeaderProps> = ({
         </div>
       </div>
 
-      <div className="flex items-center gap-3">
-        {/* Language Toggle */}
-        <div className="flex items-center gap-2">
-          <span className="text-[10px] font-mono text-text-dark uppercase tracking-widest select-none">
-            {isZh ? '中文' : 'EN'}
-          </span>
-          <ToggleSwitch
-            checked={isZh}
-            onChange={toggleLanguage}
-            ariaLabel={isZh ? '切换语言' : 'Toggle language'}
-            sizeClassName="w-10 h-6"
-            trackOnClassName="bg-electric-purple"
-            thumbClassName="w-4 h-4 bg-white"
-          />
-        </div>
-        <button onClick={onClose} className="text-text-dark hover:text-white transition-colors p-2">
-          <span className="material-symbols-outlined">close</span>
-        </button>
-      </div>
+      <button type="button" onClick={onClose} aria-label={isZh ? '关闭个人面板' : 'Close profile'} className="text-text-dark hover:text-white transition-colors p-2">
+        <span className="material-symbols-outlined" aria-hidden="true">close</span>
+      </button>
     </div>
   );
 };

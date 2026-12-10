@@ -1,11 +1,12 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="zh-CN" class="dark">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#1A1A2E">
-    <title>Vocab Monster</title>
+    <title>单词萌兽</title>
     <link rel="stylesheet" href="/fonts/brand/brand.css">
+    <link rel="stylesheet" href="/fonts/chinese/chinese.css">
     <link rel="preconnect" href="https://fonts.loli.net">
     <link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.loli.net/css2?family=Playfair+Display:ital,wght@0,700;1,700&amp;display=swap">
     <link rel="preload" href="/fonts/material-symbols-cae56fc2b754.woff2" as="font" type="font/woff2" crossorigin>
@@ -16,9 +17,11 @@
         .loader-content { width: min(22rem, 86vw); text-align: center; }
         .loader-monster { width: 120px; height: 120px; object-fit: contain; margin: 0 auto 2rem; display: block; filter: drop-shadow(0 0 20px #00f0ff4d); animation: monsterBreathe 3s ease-in-out infinite; }
         .loader-title { margin: 0 0 2rem; font: 3.5rem/1 Impact, 'Arial Narrow', sans-serif; letter-spacing: -.02em; color: #00F0FF; background: linear-gradient(135deg, #BB00FF, #00F0FF, #BB00FF); background-size: 200% 200%; -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; animation: loaderFlow 8s linear infinite; }
+        .loader-title:lang(zh) { font-family: var(--vocab-chinese-display); letter-spacing: normal; }
         .loader-bar-container { height: 2px; overflow: hidden; background: #ffffff0d; border-radius: 1px; }
         .loader-bar { height: 100%; width: 35%; background: #00F0FF; animation: loaderProgress 1.2s ease-in-out infinite alternate; }
         .loader-text { margin-top: 1rem; color: #00F0FF; font: .8rem/1.5 ui-monospace, monospace; }
+        .loader-text:lang(zh) { font-family: var(--vocab-chinese-text); }
         @keyframes loaderFlow { 50% { background-position: 100% 50%; } }
         @keyframes monsterBreathe { 50% { transform: translateY(-10px) scale(1.05); } }
         @keyframes loaderProgress { to { transform: translateX(185%); } }
@@ -29,16 +32,25 @@
     <div id="loading-screen" role="status" aria-live="polite" aria-label="正在启动应用">
         <div class="loader-content">
             <img alt="" class="loader-monster" id="loader-monster" width="120" height="120" decoding="async">
-            <h1 class="loader-title">VOCAB MONSTER</h1>
+            <h1 class="loader-title">单词萌兽</h1>
             <div class="loader-bar-container" aria-hidden="true"><div class="loader-bar"></div></div>
-            <div class="loader-text" id="loading-text">INITIALIZING SYSTEMS...</div>
-            <noscript><p>请启用 JavaScript 后使用 Vocab Monster。</p></noscript>
+            <div class="loader-text" id="loading-text">正在启动…</div>
+            <noscript><p>请启用 JavaScript 后使用单词萌兽。</p></noscript>
         </div>
     </div>
     <div id="root"></div>
     <script>
         document.getElementById('loader-monster').src = `/monsterImages/M${new Date().getDay()}.webp`;
+        try {
+            if (localStorage.getItem('vibe_language') === 'en') {
+                document.documentElement.lang = 'en';
+                document.title = 'Vocab Monster';
+                document.getElementById('loading-screen').setAttribute('aria-label', 'Starting application');
+                document.querySelector('.loader-title').textContent = 'VOCAB MONSTER';
+                document.getElementById('loading-text').textContent = 'INITIALIZING SYSTEMS...';
+            }
+        } catch { /* The welcome screen defaults to Chinese when storage is unavailable. */ }
     </script>
-    <script type="module" src="/index.tsx" onerror="document.getElementById('loading-text').textContent='启动失败，请刷新页面重试。'"></script>
+    <script type="module" src="/index.tsx" onerror="document.getElementById('loading-text').textContent=document.documentElement.lang==='en'?'Could not start. Please reload the page.':'启动失败，请刷新页面重试。'"></script>
 </body>
 </html>

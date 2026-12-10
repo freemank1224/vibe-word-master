@@ -37,6 +37,8 @@ export const WORD_LEARNING_CONFIG = {
     maximumOverdueGrowthBonus: 0.4,
     legacyMaximumStabilityDays: 7,
     newWordFraction: 0.25,
+    smartTestMinimumDueFraction: 0.5,
+    smartTestHardDifficulty: 7,
   },
   // ============================================
   // 1. ERROR TRACKING CONFIGURATION

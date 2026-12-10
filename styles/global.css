@@ -17,6 +17,8 @@
     color: #E0E0E0;
   }
 
+  body:lang(zh) { font-family: var(--vocab-chinese-text, system-ui); }
+
   * {
     scrollbar-width: thin;
     scrollbar-color: rgba(58, 58, 82, .5) transparent;
@@ -27,6 +29,24 @@
   ::-webkit-scrollbar-thumb { background: transparent; border-radius: 10px; }
   *:hover::-webkit-scrollbar-thumb { background: rgba(58, 58, 82, .5); }
   ::-webkit-scrollbar-thumb:hover { background: rgba(58, 58, 82, .8); }
+}
+
+/* Language belongs to the closest lang attribute, including the bilingual landing page. */
+.font-body:lang(zh), .font-headline:lang(zh) {
+  font-family: var(--vocab-chinese-text, system-ui);
+}
+
+.font-mono:lang(zh) {
+  font-family: 'Space Mono', var(--vocab-chinese-text, sans-serif);
+}
+
+:is(h1, h2, h3, h4, .font-headline):is(.text-2xl, .text-3xl, .text-4xl, .text-5xl, .text-6xl, .text-7xl, .text-8xl, .text-9xl):lang(zh):not(.font-serif),
+.font-display-cn:lang(zh),
+.home-tour h2:lang(zh),
+.calendar-planet-heading h3:lang(zh),
+.mp-brand h2:lang(zh) {
+  font-family: var(--vocab-chinese-display, sans-serif);
+  letter-spacing: normal;
 }
 
 @layer components {

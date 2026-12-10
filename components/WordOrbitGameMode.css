@@ -11,6 +11,13 @@
 .word-orbit .or-kicker{font:500 11px/1.4 "SFMono-Regular",Consolas,monospace;letter-spacing:.2em;color:var(--or-muted);}
 .word-orbit h1{font-size:24px;letter-spacing:-.04em;font-weight:600;}
 .word-orbit h1 span{font-size:11px;font-weight:400;letter-spacing:.08em;margin-left:10px;color:var(--or-muted);}
+.word-orbit:lang(zh), .word-orbit:lang(zh) h1 span {
+  font-family: var(--vocab-chinese-text, system-ui);
+}
+.word-orbit:lang(zh) :is(.or-header h1, .or-result h2) {
+  font-family: var(--vocab-chinese-display, sans-serif);
+  letter-spacing: normal;
+}
 .word-orbit .or-hud{display:grid;grid-template-columns:1fr 1fr 1fr auto;align-items:center;gap:14px;padding:11px 24px;border-bottom:1px solid var(--or-line);}
 .word-orbit .or-hud>div{display:flex;align-items:baseline;gap:10px;}
 .word-orbit .or-hud span{font-size:11px;color:var(--or-muted);}

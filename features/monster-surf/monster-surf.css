@@ -22,6 +22,11 @@ input:focus-visible{outline:none}
 .ms-title-row{display:flex;justify-content:space-between;align-items:center;gap:20px}
 .ms-title{display:flex;align-items:center;gap:18px;min-width:0;flex:1}.ms-title h1{flex-shrink:0}
 .ms-title h1{font-family:"Bebas Neue",Impact,"Noto Sans SC",sans-serif;font-size:36px;letter-spacing:1px;color:#00e6f6;margin:0;line-height:1.1}
+.ms-app:lang(zh) { font-family: var(--vocab-chinese-text, system-ui); }
+.ms-app:lang(zh) :is(.ms-title h1, .ms-start-card h2, .ms-modal h2, .ms-review-toolbar h3) {
+  font-family: var(--vocab-chinese-display, sans-serif);
+  letter-spacing: normal;
+}
 .ms-title>span{color:#aaa9c3;font-size:12px}
 .ms-options{display:flex;gap:10px;flex-shrink:0}
 .ms-options button{display:flex;align-items:center;gap:7px;border:1px solid #414057;border-radius:8px;background:#232339;padding:7px 10px;font-size:10px;color:#c8c6dc}

@@ -78,7 +78,7 @@ export function DailyReviewReminder({ count, anchorRef, onClose, onStart }: {
         <div className="review-reminder-kicker">{isZh ? '今日复习' : 'YOUR DAILY REVIEW'}</div>
         <button type="button" className="review-reminder-close" onClick={dismiss} aria-label={isZh ? '稍后复习' : 'Review later'}>×</button>
         <div ref={countRef} className="review-reminder-count">{count}<span>{isZh ? '个待复习单词' : 'WORDS READY'}</span></div>
-        <h2 id="review-reminder-title">{isZh ? '趁记忆还热，再练一轮。' : 'Keep those words with you.'}</h2>
+        <h2 id="review-reminder-title" className="font-display-cn">{isZh ? '趁记忆还热，再练一轮。' : 'Keep those words with you.'}</h2>
         <p id="review-reminder-description">{isZh ? '优先巩固到期和容易遗忘的单词。先完成一小组，让下一次回忆更轻松。' : 'Revisit the words due now and those most likely to fade. A short round makes the next recall easier.'}</p>
         <button ref={startRef} type="button" className="review-reminder-start" disabled={!!flight} onClick={onStart}>{isZh ? `开始复习 ${Math.min(12, count)} 个词` : `Review ${Math.min(12, count)} words`}<span aria-hidden="true">↗</span></button>
         <button type="button" className="review-reminder-later" disabled={!!flight} onClick={dismiss}>{isZh ? '稍后再练 · 提醒收进右上角' : 'Later · keep it in the top bar'}</button>

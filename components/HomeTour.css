@@ -16,6 +16,7 @@
 }
 .home-tour[data-stop='add'], .home-tour[data-stop='test'] { --tour-accent: theme('colors.electric-green'); }
 .home-tour[data-stop='game'] { --tour-accent: #da83ff; }
+.home-tour[data-stop='language'] { --tour-blackout: rgb(0 0 0 / 60%); }
 .home-tour::backdrop { background: transparent; }
 .tour-shade { position: fixed; inset: 0; background: var(--tour-blackout); }
 .tour-ring {
@@ -25,6 +26,16 @@
   border-radius: 16px;
   box-shadow: 0 0 0 100vmax var(--tour-blackout);
 }
+.tour-language-target {
+  position: fixed;
+  padding: 0;
+  border: 0;
+  border-radius: 16px;
+  background: transparent;
+  cursor: pointer;
+}
+.tour-language-target:hover { box-shadow: inset 0 0 0 1px var(--tour-accent); }
+.tour-language-target:focus-visible { outline: 3px solid white; outline-offset: 5px; }
 .tour-card {
   position: absolute;
   width: min(490px, 90vw);
@@ -37,6 +48,7 @@
   box-shadow: 0 20px 56px #000b, 0 0 25px color-mix(in srgb, var(--tour-accent) 18%, transparent);
   font-family: theme('fontFamily.body');
 }
+.tour-card:lang(zh) { font-family: var(--vocab-chinese-text, system-ui); }
 .tour-center { left: 50%; top: 50%; transform: translate(-50%, -50%); }
 .tour-left { left: 4vw; bottom: 5vh; }
 .tour-right { right: 4vw; bottom: 5vh; }
@@ -63,6 +75,14 @@
 .tour-skip { color: theme('colors.text.light'); font-size: 16px; padding: 8px 0; text-decoration: underline; text-underline-offset: 4px; }
 .tour-actions button:hover, .tour-options button:hover { color: theme('colors.dark-charcoal'); background: white; }
 .tour-card button:focus-visible { outline: 3px solid white; outline-offset: 3px; }
+/* Divide the title art at the transparent gutters so only the right glyphs move. */
+.home-title-left {
+  clip-path: polygon(0 0, 39% 0, 39% 52%, 60% 52%, 60% 100%, 0 100%);
+}
+.home-title-right {
+  clip-path: polygon(39% 0, 100% 0, 100% 100%, 60% 100%, 60% 52%, 39% 52%);
+  transform: translateX(-3%);
+}
 .home-monster {
   position: absolute;
   top: -2.125rem;
@@ -71,6 +91,12 @@
   aspect-ratio: 1;
   transform-origin: 50% 90%;
   pointer-events: none;
+}
+.home-monster--compact {
+  top: .25rem;
+  right: .375rem;
+  width: min(30%, 10.125rem);
+  height: auto;
 }
 @keyframes monster-peek{0%,22%,100%{transform:rotate(0)}34%{transform:translateX(-9px) rotate(-12deg)}44%{transform:translateX(-9px) rotate(-5deg) scale(1.04,.96)}54%{transform:translateX(-5px) rotate(-10deg)}73%{transform:rotate(6deg)}82%{transform:scale(1.05,.94)}}
 .home-monster img { display: block; width: 100%; }

@@ -13,20 +13,27 @@
 
   .test-answer-stage .test-question-card {
     height: clamp(180px, 32vh, 360px);
-    margin-bottom: 16px;
+    margin-bottom: 12px;
   }
 
-  .test-answer-stage [data-input-variant] {
-    height: clamp(100px, 14vh, 160px);
+  .test-answer-stage [data-input-variant='default'] {
+    height: clamp(144px, 17vh, 188px);
   }
 
-  .test-answer-stage input,
-  .test-answer-stage [data-input-variant] > span {
-    font-size: clamp(44px, 8vh, 92px);
+  .test-answer-stage [data-input-variant='default'] :is(input, span[aria-hidden='true']) {
+    font-size: clamp(54px, 9vh, 100px);
     line-height: 1.1;
   }
 
-  .test-answer-stage input {
-    padding-block: 12px;
+  .test-answer-stage [data-input-variant='default'] input {
+    padding-block: 20px;
+  }
+
+  .test-answer-stage .lwi-word-blocks {
+    bottom: 0;
+  }
+
+  .test-answer-stage .test-answer-actions {
+    margin-top: 16px;
   }
 }

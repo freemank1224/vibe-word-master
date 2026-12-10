@@ -58,6 +58,7 @@ import {
 // import { generateImagesForMissingWords } from './services/imageGenerationTask';
 import { LandingPage } from './components/LandingPage';
 import { HoverTranslationText } from './components/HoverTranslationText';
+import { SessionSaveNotice, type SessionSaveOutcome } from './components/SessionSaveNotice';
 import { getShanghaiDateString } from './utils/timezone';
 import { WORD_LEARNING_CONFIG } from './config/wordLearningConfig';
 import { useLanguage } from './contexts/LanguageContext';
@@ -206,10 +207,6 @@ const normalizeDefinitionBackfillKey = (text: string, language: string = 'en') =
   return `${language.toLowerCase()}:${text.trim().toLowerCase().replace(/\s+/g, ' ')}`;
 };
 
-// Module-level guard: ensures we only auto-claim the daily reward once per
-// login session (prevents double-claim if onAuthStateChange fires repeatedly).
-let _lastDailyClaimUserId: string | null = null;
-
 const activatePanelFromKeyboard = (event: React.KeyboardEvent<HTMLElement>) => {
   if (event.target !== event.currentTarget || event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return;
   event.preventDefault();
@@ -218,10 +215,11 @@ const activatePanelFromKeyboard = (event: React.KeyboardEvent<HTMLElement>) => {
 
 const App: React.FC = () => {
   const t = useT();
-  const { isZh, language } = useLanguage();
+  const { isZh, language, toggleLanguage, setPreviewLanguage } = useLanguage();
   const localeRef = useRef(isZh);
   localeRef.current = isZh;
   const copy = useCallback((en: string, zh: string) => localeRef.current ? zh : en, []);
+  useEffect(() => { document.title = isZh ? '单词萌兽' : 'Vocab Monster'; }, [isZh]);
   const [session, setSession] = useState<any>(null);
   const [showLanding, setShowLanding] = useState(true);
   const [mode, setMode] = useState<AppMode>('DASHBOARD');
@@ -240,18 +238,30 @@ const App: React.FC = () => {
   const refreshRequestRef = useRef(0);
 
   // 通知系统
-  const [notification, setNotification] = useState<{ message: string | { en: string; zh: string }; type: 'success' | 'warning' | 'error'; pose?: 'celebrate' | 'wait' } | null>(null);
+  const [notification, setNotification] = useState<{ message: string | { en: string; zh: string }; type: 'success' | 'warning' | 'error' } | null>(null);
+  const [saveNotice, setSaveNotice] = useState<{ userId: string; outcome: SessionSaveOutcome } | null>(null);
   const imageGenDebugRef = useRef<ImageGenDebugEntry[]>([]);
 
-  const showNotification = (message: string | { en: string; zh: string }, type: 'success' | 'warning' | 'error' = 'success', pose?: 'celebrate' | 'wait') => {
-    const next = { message, type, pose };
+  const showNotification = (message: string | { en: string; zh: string }, type: 'success' | 'warning' | 'error' = 'success') => {
+    const next = { message, type };
     setNotification(next);
     setTimeout(() => setNotification(current => current === next ? null : current), 5000);
   };
 
-  const showLocalizedNotification = (en: string, zh: string, type: 'success' | 'warning' | 'error' = 'success', pose?: 'celebrate' | 'wait') => {
-    showNotification({ en, zh }, type, pose);
+  const showLocalizedNotification = (en: string, zh: string, type: 'success' | 'warning' | 'error' = 'success') => {
+    showNotification({ en, zh }, type);
   };
+
+  const showSessionSaveNotice = (outcome: SessionSaveOutcome) => {
+    const userId = session?.user?.id;
+    if (userId && authUserIdRef.current === userId) setSaveNotice({ userId, outcome });
+  };
+
+  useEffect(() => {
+    if (!saveNotice) return;
+    const timer = window.setTimeout(() => setSaveNotice(current => current === saveNotice ? null : current), 5000);
+    return () => window.clearTimeout(timer);
+  }, [saveNotice]);
 
   const showImageNotice = (error: unknown, userId: string) => {
     const notice = imageGenerationNotice(error);
@@ -607,7 +617,6 @@ const App: React.FC = () => {
         authIdentityRevisionRef.current++;
         balanceReqSeqRef.current++;
         clearAuthTimers();
-        _lastDailyClaimUserId = null;
         setCoinBalance(-1); setPendingCoinReward(null); setDailyLoginReward(null);
         setDailyRewardSettled(false); setReviewReminderOwner(null); setLoginReviewDay(getShanghaiDateString());
         setConflictModal(null); setConflictChoice(null); setSyncingSessionId(null); setPendingSyncCount(0);
@@ -630,36 +639,6 @@ const App: React.FC = () => {
         }
       }
       setSession(nextSession);
-      // ─── Daily login reward ────────────────────────────────────
-      // Fire once per active account period. The RPC itself is idempotent
-      // (same-day re-claim returns already_claimed_today=true), but we
-      // also guard client-side to avoid unnecessary network calls and
-      // repeated modal pops during auth event flurries.
-      if (nextSession?.user?.id && nextSession.user.id !== _lastDailyClaimUserId) {
-        const userId = nextSession.user.id;
-        const identityRevision = authIdentityRevisionRef.current;
-        _lastDailyClaimUserId = userId;
-        const isCurrent = () => alive && authUserIdRef.current === userId
-          && authIdentityRevisionRef.current === identityRevision;
-        // Delay slightly so the initial data fetch kicks off first.
-        const timer = window.setTimeout(async () => {
-          authTimers.delete(timer);
-          if (!isCurrent()) return;
-          try {
-            const reward = await claimDailyLoginReward();
-            if (!isCurrent() || !reward) return;
-            setCoinBalance(reward.new_balance);
-            balanceReqSeqRef.current += 1;
-            if (!reward.already_claimed_today && reward.total_awarded > 0) setDailyLoginReward(reward);
-          } catch (error) {
-            if (isCurrent()) console.warn('[Wallet] Daily reward request failed:', error);
-          } finally {
-            if (isCurrent()) setDailyRewardSettled(true);
-          }
-        }, 800);
-        authTimers.add(timer);
-      }
-
     };
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (!observedAuthEvent) applySession(session);
@@ -697,6 +676,58 @@ const App: React.FC = () => {
   // the session object too, but must not restart requests or interrupt a test.
   const dataUserId = session?.user?.id ?? null;
   const dataIdentityRevision = authIdentityRevisionRef.current;
+
+  useEffect(() => {
+    if (!dataUserId) return;
+    let cancelled = false;
+    let pending = false;
+    let nextCheckAt = 0;
+    let claimedDay: string | null = null;
+    const isCurrent = () => !cancelled && authUserIdRef.current === dataUserId
+      && authIdentityRevisionRef.current === dataIdentityRevision;
+
+    const claim = async () => {
+      if (!isCurrent() || pending || document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now < nextCheckAt) return;
+      nextCheckAt = now + 1000;
+      const day = getShanghaiDateString(now);
+      if (day === claimedDay) return;
+      pending = true;
+      try {
+        const reward = await claimDailyLoginReward();
+        if (!isCurrent() || !reward) return;
+        claimedDay = day;
+        balanceReqSeqRef.current += 1;
+        setCoinBalance(reward.new_balance);
+        if (reward.total_awarded > 0) setDailyLoginReward(reward);
+      } finally {
+        pending = false;
+        if (isCurrent()) setDailyRewardSettled(true);
+      }
+    };
+
+    const initialTimer = window.setTimeout(claim, 800);
+    // Count an active return after midnight, including a test left open overnight.
+    const claimOnActivity = (event: Event) => {
+      if (event.isTrusted) void claim();
+    };
+    window.addEventListener('focus', claim);
+    window.addEventListener('online', claim);
+    document.addEventListener('visibilitychange', claim);
+    window.addEventListener('pointerdown', claimOnActivity, true);
+    window.addEventListener('keydown', claimOnActivity, true);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initialTimer);
+      window.removeEventListener('focus', claim);
+      window.removeEventListener('online', claim);
+      document.removeEventListener('visibilitychange', claim);
+      window.removeEventListener('pointerdown', claimOnActivity, true);
+      window.removeEventListener('keydown', claimOnActivity, true);
+    };
+  }, [dataUserId, dataIdentityRevision]);
+
   const refreshData = useCallback(() => {
     const userId = dataUserId;
     const identityRevision = dataIdentityRevision;
@@ -831,7 +862,6 @@ const App: React.FC = () => {
     setCoinBalance(-1);
     setDailyLoginReward(null);
     setPendingCoinReward(null);
-    _lastDailyClaimUserId = null;
   };
 
   // Background Task: Auto-generate images for words missing them
@@ -1274,6 +1304,7 @@ const App: React.FC = () => {
     deletedIds: string[]
   ): Promise<'saved' | 'retry' | 'aborted'> => {
     if (!session?.user) return 'aborted';
+    setSaveNotice(null);
     const idsToProcess = new Set<string>();
     const creditedDate = getShanghaiDateString();
     const creditAddedWords = (additions: { text: string; language?: string | null }[]) =>
@@ -1423,8 +1454,7 @@ const App: React.FC = () => {
       setMode('DASHBOARD');
       setEditingSessionId(null);
 
-      // 用户友好提示
-      showLocalizedNotification("Saved locally due to connection error. Sync will resume when you reconnect.", "连接失败，数据已保存在本机，网络恢复后会自动同步。", 'warning', 'wait');
+      showSessionSaveNotice('local');
       return 'saved';
     }
 
@@ -1439,6 +1469,7 @@ const App: React.FC = () => {
 
       setMode('DASHBOARD');
       setEditingSessionId(null);
+      showSessionSaveNotice('cloud');
 
       // Trigger Background Process
       // A quick save can race the automatic draft request. Both callers should
@@ -1456,8 +1487,6 @@ const App: React.FC = () => {
 
       if (idsToProcess.size > 0 && wordsToProcess.length === 0) {
         showLocalizedNotification("Image generation could not start. No matching saved words were found. Please try again.", "⚠️ 生图任务未启动：保存后未匹配到可处理词条（请查看控制台 dumpImageGenDebug()）", 'warning');
-      } else {
-        showLocalizedNotification('Session saved to the cloud.', '本批次已保存到云端。', 'success', 'celebrate');
       }
 
       void processBackgroundData(session.user.id, wordsToProcess);
@@ -1891,6 +1920,8 @@ const App: React.FC = () => {
   };
 
   const reviewDay = getShanghaiDateString(reviewClock);
+  const visibleSaveNotice = saveNotice?.userId === dataUserId ? saveNotice : null;
+  const visibleDailyLoginReward = mode === 'TEST' ? null : dailyLoginReward;
   const monster = useLocalMonsterDay();
   const finishTour = (add: boolean) => {
     setTourOpen(false); previewTour();
@@ -1908,7 +1939,7 @@ const App: React.FC = () => {
     && loadedDataIdentityRef.current?.userId === dataUserId
     && loadedDataIdentityRef.current?.revision === dataIdentityRevision;
   const reviewBlocked = reviewDay !== loginReviewDay || mode !== 'DASHBOARD' || !!dailyLoginReward || !!pendingCoinReward
-    || tourOpen || !isReconciled || showAccountPanel || showGlobalLeaderboard
+    || !!visibleSaveNotice || tourOpen || !isReconciled || showAccountPanel || showGlobalLeaderboard
     || showQuickTestModal || showGamePickerModal || showDeleteConfirm || !!conflictModal;
   const reviewPending = shouldShowDailyReviewReminder({ userId: dataUserId, day: reviewDay, dueCount: dueWords.length,
     dataReady: reviewDataReady, rewardReady: dailyRewardSettled, blocked: reviewBlocked }, reviewHistoryRef.current);
@@ -1987,6 +2018,8 @@ const App: React.FC = () => {
   return (
     <div className="min-h-screen flex flex-col font-body overflow-x-hidden relative bg-charcoal">
 
+      {visibleSaveNotice && <SessionSaveNotice outcome={visibleSaveNotice.outcome} />}
+
       {/* 🔔 Notification Toast */}
       {notification && (
         <div
@@ -1999,15 +2032,13 @@ const App: React.FC = () => {
               : 'bg-red-500/20 border-red-500 text-white'
           }`}
         >
-          {notification.pose && mode === 'DASHBOARD' && !reviewPending && !reviewReminderOwner && !dailyLoginReward && !pendingCoinReward && !achievementQueue.length ? (
-            <DailyCompanion pose={notification.pose} size={104} className="-my-5 -ml-12 drop-shadow-lg" gesture={notification.pose === 'celebrate' ? 'nod' : undefined} />
-          ) : <span className="material-symbols-outlined text-2xl" aria-hidden="true">
+          <span className="material-symbols-outlined text-2xl" aria-hidden="true">
             {notification.type === 'success'
               ? 'check_circle'
               : notification.type === 'warning'
               ? 'warning'
               : 'error'}
-          </span>}
+          </span>
           <p className="font-medium">{typeof notification.message === 'string' ? notification.message : isZh ? notification.message.zh : notification.message.en}</p>
         </div>
       )}
@@ -2185,10 +2216,10 @@ const App: React.FC = () => {
         <div role="button" tabIndex={0} onKeyDown={activatePanelFromKeyboard} className="relative flex items-center cursor-pointer" onClick={() => { setMode('DASHBOARD'); setEditingSessionId(null); setTestConfig(null); }}>
           <img
             src="/monsterImages/home-logo.webp"
-            alt="Vocab Monster Logo"
+            alt=""
             className="absolute left-0 top-1/3 w-12 h-12 object-contain -translate-y-[35%] z-20 pointer-events-none"
           />
-          <h1 className="pl-16 font-headline text-3xl tracking-[0.02em] text-electric-blue">VOCAB MONSTER</h1>
+          <h1 lang="en" className="pl-16 font-headline text-3xl tracking-[0.02em] text-electric-blue">VOCAB MONSTER</h1>
         </div>
         <div className="hidden md:flex flex-1 justify-center px-4 min-w-0">
           <GlobalChampionBanner onOpen={() => { setHasOpenedGlobalLeaderboard(true); setShowGlobalLeaderboard(true); }} />
@@ -2206,7 +2237,18 @@ const App: React.FC = () => {
               {copy('Dashboard tour', '首页导览')}
             </button>
           )}
-          <CoinCounter balance={coinBalance} />
+          <div className="flex shrink-0 items-center gap-2">
+            <CoinCounter balance={coinBalance} />
+            <button
+              type="button"
+              data-tour="language"
+              onClick={toggleLanguage}
+              aria-label={copy('Switch to Chinese', '切换到英文')}
+              className="inline-flex min-h-9 items-center justify-center whitespace-nowrap rounded-full border border-electric-blue/35 bg-electric-blue/5 px-3 text-sm font-semibold text-electric-blue transition-colors hover:bg-electric-blue/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-electric-blue"
+            >
+              <span lang="zh-CN" className="font-body">{isZh ? '切换英文' : '中文'}</span>
+            </button>
+          </div>
           <ReviewBadge count={dueWords.length} disabled={mode !== 'DASHBOARD'} anchorRef={reviewBadgeRef} onClick={() => {
             if (mode !== 'DASHBOARD' || !dailyRewardSettled || dailyLoginReward || pendingCoinReward || achievementQueue.length) return;
             playCompanionSound('page');
@@ -2275,6 +2317,7 @@ const App: React.FC = () => {
             initialWords={editingSessionId ? visibleWords.filter(w => w.sessionId === editingSessionId) : undefined}
             currentLibrary={editingSessionId ? (sessions.find(s => s.id === editingSessionId)?.libraryTag || 'Custom') : 'Custom'}
             onComplete={handleSaveSession}
+            onSaveFailure={() => showSessionSaveNotice('failed')}
             onCancel={() => {
                 setEditingSessionId(null);
                 setMode('DASHBOARD');
@@ -2516,7 +2559,7 @@ const App: React.FC = () => {
             />
         )}
         
-        {mode === 'DASHBOARD' && reviewReminderOwner === session.user.id && dueWords.length > 0 && !dailyLoginReward && !pendingCoinReward && (
+        {!visibleSaveNotice && mode === 'DASHBOARD' && reviewReminderOwner === session.user.id && dueWords.length > 0 && !dailyLoginReward && !pendingCoinReward && (
           <DailyReviewReminder count={dueWords.length} anchorRef={reviewBadgeRef}
             onClose={() => { setReviewReminderOwner(null); reviewBadgeRef.current?.focus(); }}
             onStart={() => {
@@ -2525,8 +2568,8 @@ const App: React.FC = () => {
             }} />
         )}
 
-        {/* Achievement Unlock Modal */}
-        {!tourOpen && !dailyLoginReward && !pendingCoinReward && !reviewPending && reviewReminderOwner !== session.user.id && achievementQueue.length > 0 && (
+        {/* Queued rewards wait until save feedback clears the center of the screen. */}
+        {!visibleSaveNotice && !tourOpen && !dailyLoginReward && !pendingCoinReward && !reviewPending && reviewReminderOwner !== session.user.id && achievementQueue.length > 0 && (
             <AchievementUnlockModal
                 achievement={achievementQueue[0].achievement}
                 coinsAwarded={achievementQueue[0].coinsAwarded}
@@ -2535,15 +2578,15 @@ const App: React.FC = () => {
         )}
 
         {/* Daily Login Reward Modal */}
-        {!tourOpen && dailyLoginReward && (
+        {!visibleSaveNotice && !tourOpen && visibleDailyLoginReward && (
           <DailyLoginRewardModal
-            reward={dailyLoginReward}
+            reward={visibleDailyLoginReward}
             onClose={() => setDailyLoginReward(null)}
           />
         )}
 
         {/* Coin Reward Popup (quiz / puzzle / achievement bonus) */}
-        {!dailyLoginReward && pendingCoinReward && (
+        {!visibleSaveNotice && !visibleDailyLoginReward && pendingCoinReward && (
           <CoinRewardPopup
             amount={pendingCoinReward.amount}
             source={pendingCoinReward.source}
@@ -2560,7 +2603,7 @@ const App: React.FC = () => {
         <p>{t.footerText}</p>
       </footer>
 
-      {tourOpen && mode === 'DASHBOARD' && <HomeTour key={session.user.id} monster={monster} preview={previewTour} finish={finishTour} />}
+      {tourOpen && mode === 'DASHBOARD' && <HomeTour key={session.user.id} monster={monster} preview={previewTour} previewLanguage={setPreviewLanguage} finish={finishTour} />}
       {showAccountPanel && session && (
         <AccountPanel
           user={session.user}
@@ -3031,6 +3074,12 @@ const ImagePreviewModal: React.FC<{
 };
 
 // --- Dashboard Component ---
+const dashboardTitleArtwork = {
+  src: '/publicImages/dashboard-title-zh.webp',
+  width: 780,
+  height: 631,
+};
+
 const Dashboard: React.FC<{
   planet: PlanetPlaySession;
   planetUserId: string;
@@ -3232,14 +3281,35 @@ const Dashboard: React.FC<{
           <div data-tour="home"
             className="text-center md:text-left flex-1 order-first md:order-last relative"
           >
-            <span className="home-monster" aria-hidden="true">
+            <span className={isZh ? 'home-monster home-monster--compact' : 'home-monster'} aria-hidden="true">
               <img src={`/monsterImages/companion/M${monster}-welcome.webp`} alt="" />
               <img className="monster-reading" src={`/monsterImages/companion/M${monster}-read.webp`} alt="" />
             </span>
-            <h2 className="text-7xl sm:text-9xl font-headline text-electric-blue leading-tight mb-4 relative z-10">
-              VOCAB<br/>MONSTER
-            </h2>
-            <p className="text-xl text-text-dark max-w-xl md:ml-auto relative z-10">{t.dashboardDesc}</p>
+            {isZh ? (
+              <h2 className="relative z-10 mb-3">
+                <span className="relative mx-auto block w-[min(64%,19.5rem)] md:mx-0">
+                  <img
+                    {...dashboardTitleArtwork}
+                    alt="单词萌兽"
+                    fetchPriority="high"
+                    className="home-title-left block h-auto w-full"
+                  />
+                  <img
+                    {...dashboardTitleArtwork}
+                    alt=""
+                    aria-hidden="true"
+                    className="home-title-right pointer-events-none absolute inset-0 block h-auto w-full"
+                  />
+                </span>
+              </h2>
+            ) : (
+              <h2 className="text-7xl sm:text-9xl font-headline text-electric-blue leading-tight mb-4 relative z-10">
+                VOCAB<br />MONSTER
+              </h2>
+            )}
+            <p className={`relative z-10 max-w-xl text-xl ${isZh ? 'font-body text-balance leading-snug text-[#efe9df]' : 'md:ml-auto text-text-dark'}`}>
+              {t.dashboardDesc.map(line => <span key={line} className="block">{line}</span>)}
+            </p>
           </div>
         </div>
 
@@ -4274,13 +4344,14 @@ const InputMode: React.FC<{
   initialWords?: WordEntry[],
   currentLibrary: string, // The library tag of the session being edited (or 'Custom' for new sessions)
   onComplete: (words: EditableWord[], deletedIds: string[]) => Promise<'saved' | 'retry' | 'aborted'>,
+  onSaveFailure: () => void,
   onCancel: () => void,
   onDeleteWord?: (id: string) => Promise<void>,
   allWords: WordEntry[],
   cachedImageWordIds?: Set<string>,
   cachedImageDataUrls?: Record<string, string>,
   onGenerateImageForWord?: (word: { id: string; text: string; language?: string | null; hasExistingImage?: boolean }) => Promise<boolean>
-}> = ({ userId, onImageNotice, initialWords = [], currentLibrary, onComplete, onCancel, onDeleteWord, allWords, cachedImageWordIds = new Set(), cachedImageDataUrls = {}, onGenerateImageForWord }) => {
+}> = ({ userId, onImageNotice, initialWords = [], currentLibrary, onComplete, onSaveFailure, onCancel, onDeleteWord, allWords, cachedImageWordIds = new Set(), cachedImageDataUrls = {}, onGenerateImageForWord }) => {
   const { isZh } = useLanguage();
   const tr = (en: string, zh: string) => isZh ? zh : en;
   const [currentWords, setCurrentWords] = useState<EditableWord[]>(
@@ -4811,13 +4882,14 @@ const InputMode: React.FC<{
     setSaveFailed(false);
     try {
       const result = await onComplete(currentWords, deletedIds);
-      if (result === 'retry') setSaveFailed(true);
+      if (result !== 'retry') return;
     } catch (error) {
       console.warn('[InputMode] Unable to save this session', error);
-      setSaveFailed(true);
     } finally {
       setIsSaving(false);
     }
+    setSaveFailed(true);
+    onSaveFailure();
   };
 
   const triggerDraftImageGeneration = (draft: EditableWord) => {
@@ -5033,6 +5105,7 @@ const InputMode: React.FC<{
 
         <LargeWordInput
           fillWidth
+          autoFocus={!saveFailed}
           fieldCorner={!pendingMeaningSelection && !previewId && !wordToDelete && !showUnsavedWarning && !saveFailed && (
             <DailyCompanion day={companionDay} pose="think" size={168}
               className="absolute left-0 top-0 z-10 -translate-x-1/4 -translate-y-[74%] drop-shadow-[0_4px_5px_#09091899]"
@@ -5307,11 +5380,9 @@ const InputMode: React.FC<{
       
       <div className="flex flex-col items-center gap-4 pt-4 pb-8">
         {saveFailed && (
-          <div id="session-save-error" role="alert" className="relative w-full max-w-md rounded-xl border border-amber-400/40 bg-light-charcoal py-4 pl-24 pr-5 text-text-light">
-            <DailyCompanion pose="think" day={companionDay} size={124}
-              className="absolute left-0 top-0 -translate-x-1/4 -translate-y-1/4 drop-shadow-[0_3px_4px_#09091888]" />
-            <p>{tr('Your session could not be saved. Keep this page open, check your connection or device storage, then retry.', '本批次保存失败。请保留本页，检查网络或设备存储后重试。')}</p>
-          </div>
+          <p id="session-save-error" className="sr-only">
+            {tr('Keep this page open. Check your connection or device storage, then retry.', '请保留本页，检查网络或设备存储后重试。')}
+          </p>
         )}
         <button
             ref={saveButtonRef}

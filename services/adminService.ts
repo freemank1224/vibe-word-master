@@ -18,6 +18,29 @@ export interface AdminStats {
   averageImageBytes: number;
 }
 
+export interface ImageBackfillBatch {
+  batch: number;
+  generated: number;
+  estimatedCost: number;
+  unpriced: number;
+  completedAt: string;
+}
+
+export interface ImageBackfillStatus {
+  runId: string | null;
+  state: 'idle' | 'running' | 'stopped' | 'completed';
+  total: number;
+  generated: number;
+  skipped: number;
+  failed: number;
+  inFlight: boolean;
+  currency: string;
+  estimatedCost: number;
+  unpriced: number;
+  batches: ImageBackfillBatch[];
+  updatedAt: string | null;
+}
+
 export interface PronunciationReplacementStatus {
   runId: string;
   status: 'running' | 'completed' | 'failed' | 'cancelled';
@@ -127,7 +150,11 @@ class AdminService {
       if (status === 403) {
         throw new Error(`Permission denied: ${(error as any)?.message || 'only super-admin can run this action.'}`);
       }
-      throw new Error((error as any)?.message || 'Edge Function invocation failed');
+      const response = (error as { context?: unknown }).context;
+      const details = response instanceof Response
+        ? await response.json().catch(() => null)
+        : null;
+      throw new Error(typeof details?.error === 'string' ? details.error : error.message || 'Edge Function invocation failed');
     }
 
     return data;
@@ -582,6 +609,14 @@ class AdminService {
         };
       }
     }
+  }
+
+  async imageBackfill(action: 'status' | 'start' | 'stop' = 'status'): Promise<ImageBackfillStatus> {
+    const data = await this._invokeFn('admin-console', { action: `image_backfill_${action}` });
+    if (data?.ok !== true || !data.imageBackfill) {
+      throw new Error(data?.error || 'Background image generation status unavailable');
+    }
+    return data.imageBackfill;
   }
 
   async getPronunciationReplacementStatus(runId: string): Promise<PronunciationReplacementStatus> {

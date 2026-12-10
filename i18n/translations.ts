@@ -102,7 +102,7 @@ export const translations = {
     testSelected: (n: number) => `TEST SELECTED (${n})`,
     quickTest: 'QUICK TEST',
     gameMode: 'GAME MODE',
-    dashboardDesc: 'Master vocabulary with challenges and AI.',
+    dashboardDesc: ['Master vocabulary with challenges and AI.'],
     wordsUnit: (n: number) => `${n} WORDS`,
     imagePreview: 'Image Preview',
     returnToDashboard: 'RETURN TO DASHBOARD',
@@ -148,10 +148,10 @@ export const translations = {
 
     // Header & Footer
     cloudSynced: '云端已同步',
-    footerText: '© 2024 词汇怪兽 - 云端同步',
+    footerText: '© 2024 单词萌兽 - 云端同步',
 
     // Landing page
-    vocabMonsterTag: '词汇怪兽 V1.1',
+    vocabMonsterTag: '单词萌兽 V1.1',
     buildUp: '积累词汇',
     levelUp: '提升自我',
     landingDesc: '提升打字技能，掌握词汇量。获得徽章，将每日学习变成让人上瘾的冒险。',
@@ -223,7 +223,7 @@ export const translations = {
     testSelected: (n: number) => `测试已选（${n}）`,
     quickTest: '快速测试',
     gameMode: '游戏模式',
-    dashboardDesc: '用挑战和 AI 掌握词汇。',
+    dashboardDesc: ['AI全面辅助的自助单词记忆，', '靠你的努力成为怪兽星球上的最大领主！'],
     wordsUnit: (n: number) => `${n} 个单词`,
     imagePreview: '图片预览',
     returnToDashboard: '返回仪表盘',

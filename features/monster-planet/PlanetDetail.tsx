@@ -202,7 +202,7 @@ export function PlanetDetail({ isZh, onLanguageChange, active = true, onClose, p
         }}>
         <DailyCompanion day={weekday} imageSrc={weekdayPortraits?.[weekday]} pose="welcome" size={54} cue={greeting.count} still={!active || !greeted} />
       </button><div>
-        <h2 id="monster-planet-detail-title" lang="en">Monster Planet</h2>
+        <h2 id="monster-planet-detail-title">{t('怪兽星球', 'Monster Planet')}</h2>
         <p aria-live="polite">{greeted ? (greeting.count % 2 ? t('嗨，一起点亮大陆吧！', 'Hi! Let’s light up the land!') : t('一起点亮下一点！', 'Let’s light the next dot!')) : t('点亮地球', 'Light up the world')}</p>
       </div></div>
       <div className="mp-bar-tools"><span className="mp-demo-tag"><i />{shared ? t('共享星图', 'Shared world') : t('本地试玩 · 示例玩家', 'Local demo · sample players')}</span>

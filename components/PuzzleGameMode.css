@@ -75,6 +75,14 @@
   font-weight: 600;
   letter-spacing: .08em;
 }
+[data-puzzle-game]:lang(zh),
+[data-puzzle-game]:lang(zh) .puzzle-brand h2 span {
+  font-family: var(--vocab-chinese-text, system-ui);
+}
+[data-puzzle-game]:lang(zh) :is(.puzzle-brand h2, .puzzle-console-heading h3, .puzzle-intro-copy h3, .puzzle-notice h3, .puzzle-dialog h3) {
+  font-family: var(--vocab-chinese-display, sans-serif);
+  letter-spacing: normal;
+}
 [data-puzzle-game] .puzzle-hud {
   display: flex;
   align-items: center;

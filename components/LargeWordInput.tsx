@@ -258,7 +258,7 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
         {/* The same positional hints serve the standard test and compact game layouts. */}
         {showWordBlocks && targetWord && (
           <div
-            className={embedded ? 'lwi-blocks' : 'absolute bottom-2 inset-x-0 flex justify-center items-center pointer-events-none'}
+            className={embedded ? 'lwi-blocks' : 'lwi-word-blocks absolute bottom-2 inset-x-0 flex justify-center items-center pointer-events-none'}
             aria-hidden="true"
           >
             <div

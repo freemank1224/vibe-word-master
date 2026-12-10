@@ -8,7 +8,7 @@ import { supabase } from '../lib/supabaseClient'; // Adjusted import for supabas
 import { playWordAudio as playWordAudioService, preloadWordAudio } from '../services/dictionaryService';
 import { stopCurrentAudio as stopPronunciationAudio, clearAudioCache } from '../services/pronunciationService';
 import { playDing, playBuzzer, playCheer } from '../utils/audioFeedback';
-import { adaptiveWordSelector } from '../services/adaptiveWordSelector';
+import { adaptiveWordSelector, type SmartTestQueueSummary } from '../services/adaptiveWordSelector';
 import { updateReviewState, getReviewSchedule } from '../services/reviewScheduler';
 import { LargeWordInput } from './LargeWordInput';
 import { Confetti } from './Confetti';
@@ -58,6 +58,33 @@ interface ReviewItem {
 
 const HINT_UNMASTERED_THRESHOLD = 3;
 const REVIEW_REQUIRED_REPETITIONS = 2;
+
+const SMART_SELECTION_LABELS = {
+    newCount: { en: 'New words', zh: '新词' },
+    mistakeCount: { en: 'Mistake-prone', zh: '易错词' },
+    hardCount: { en: 'Difficult', zh: '难词' },
+    dueCount: { en: 'Due reviews', zh: '到期复习词' },
+} satisfies Record<keyof SmartTestQueueSummary, { en: string; zh: string }>;
+
+function SmartSelectionOverview({ summary, isZh }: { summary: SmartTestQueueSummary; isZh: boolean }) {
+    return (
+        <section aria-labelledby="smart-selection-title" className="mb-5 rounded-xl border border-electric-blue/25 bg-electric-blue/[0.04] px-3 py-3">
+            <h3 id="smart-selection-title" className="mb-2 flex items-center justify-center gap-2 text-sm font-semibold text-electric-blue">
+                <span className="size-1.5 shrink-0 rounded-full bg-electric-blue" aria-hidden="true" />
+                {isZh ? 'Smart 模式已开启' : 'Smart mode on'}
+            </h3>
+            <dl className="grid grid-cols-4 divide-x divide-white/10" aria-live="polite" aria-atomic="true">
+                {(Object.keys(SMART_SELECTION_LABELS) as (keyof SmartTestQueueSummary)[]).map(key => (
+                    <div key={key} className="flex flex-col items-center gap-1 px-1">
+                        <dt className="order-2 text-[11px] leading-tight text-gray-300">{SMART_SELECTION_LABELS[key][isZh ? 'zh' : 'en']}</dt>
+                        <dd className="font-mono text-xl font-bold leading-none tabular-nums text-white">{summary[key]}</dd>
+                    </div>
+                ))}
+            </dl>
+            <p className="mt-2 text-[11px] text-gray-400">{isZh ? '同一单词可计入多项。' : 'A word can count in more than one category.'}</p>
+        </section>
+    );
+}
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
@@ -191,7 +218,6 @@ const HistoryCard = ({ result, word }: { result: TestWordResult, word: WordEntry
 
 const TestModeV2: React.FC<TestModeV2Props> = ({ 
   allWords, 
-  sessions,
   initialSessionIds, 
   initialWordIds, 
   onComplete,
@@ -206,8 +232,32 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   const [coverage, setCoverage] = useState(100);
   const [tempCoverage, setTempCoverage] = useState(100);
   const [isSelectionConfirmed, setIsSelectionConfirmed] = useState(false);
-  const [availablePool, setAvailablePool] = useState<WordEntry[]>([]);
+  const [isStarted, setIsStarted] = useState(false);
+  const [smartSelectionEnabled] = useState(() => {
+    try { return localStorage.getItem('vibe_ai_selection') !== 'false'; }
+    catch { return true; }
+  });
+  const availablePool = useMemo(() => {
+    if (isStarted) return [];
+    const wordIds = new Set(initialWordIds);
+    const sessionIds = new Set(initialSessionIds);
+    const scopedWords = allWords.filter(word => wordIds.size ? wordIds.has(word.id) : sessionIds.has(word.sessionId));
+    return adaptiveWordSelector.rankCandidates(scopedWords).map(({ word }) => word);
+  }, [allWords, initialSessionIds, initialWordIds, isStarted]);
+  const previewCount = availablePool.length ? Math.max(1, Math.round((availablePool.length * tempCoverage) / 100)) : 0;
+  const targetCount = isSelectionConfirmed && availablePool.length
+    ? Math.max(1, Math.round((availablePool.length * coverage) / 100))
+    : previewCount;
+  const smartPlan = useMemo(() => smartSelectionEnabled && !isStarted
+    ? adaptiveWordSelector.planSmartTestQueue(availablePool, targetCount)
+    : null, [availablePool, isStarted, smartSelectionEnabled, targetCount]);
+  const confirmCoverage = () => {
+    setCoverage(tempCoverage);
+    setIsSelectionConfirmed(true);
+  };
   const [queue, setQueue] = useState<WordEntry[]>([]);
+  const queueMatchesPlan = useMemo(() => queue.length === targetCount
+    && (!smartPlan || smartPlan.words.every((word, index) => word.id === queue[index]?.id)), [queue, smartPlan, targetCount]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [inputValue, setInputValue] = useState('');
   const [feedback, setFeedback] = useState<'NONE' | 'CORRECT' | 'WRONG'>('NONE');
@@ -253,7 +303,6 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   const [showConfetti, setShowConfetti] = useState(false);
   const [confettiConfig, setConfettiConfig] = useState<{title?: string, subtitle?: string, variant?: 'green' | 'blue' | 'purple', showParticles?: boolean}>({});
   const [streak, setStreak] = useState(0);
-  const [isStarted, setIsStarted] = useState(false);
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [notification, setNotification] = useState<{word: string, type: 'info' | 'error' | 'success'} | null>(null);
 
@@ -319,51 +368,16 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   }, [showConfetti]);
 
   useEffect(() => {
-    // Determine the pool of words based on initial configuration
-    if (availablePool.length === 0) {
-      let pool: WordEntry[] = [];
-      if (initialWordIds && initialWordIds.length > 0) {
-        pool = allWords.filter(w => initialWordIds.includes(w.id));
-      } else if (initialSessionIds.length > 0) {
-        pool = allWords.filter(w => initialSessionIds.includes(w.sessionId));
-      }
-      
-      if (pool.length > 0) {
-        // Ensure uniqueness by word text (standardize to lowercase for comparison)
-        const uniqueTextMap = new Map();
-        adaptiveWordSelector.rankCandidates(pool).map(item => item.word).forEach(item => {
-            const key = item.text.toLowerCase().trim();
-            if (!uniqueTextMap.has(key)) {
-                uniqueTextMap.set(key, item);
-            }
-        });
-        setAvailablePool(Array.from(uniqueTextMap.values()));
-      }
-    }
-  }, [allWords, initialSessionIds, initialWordIds, availablePool.length]);
-
-  useEffect(() => {
     // Regenerate queue when coverage is confirmed or updated, but only before starting
-    if (isStarted || availablePool.length === 0 || !isSelectionConfirmed) return;
+    if (isStarted || !isSelectionConfirmed) return;
 
-    const generateQueue = async () => {
+    const generateQueue = () => {
         setIsOptimizing(true);
-        const targetCount = Math.max(1, Math.round((availablePool.length * coverage) / 100));
-
-        // Check for Smart Selection (formerly AI Selection)
-        const smartSelectionEnabled = localStorage.getItem('vibe_ai_selection') !== 'false';
 
         let newQueue: WordEntry[];
-        if (smartSelectionEnabled) {
-            // Smart Selection: Use Adaptive Algorithm
-            // ONLY selects from user's checked words (availablePool)
+        if (smartPlan) {
             console.log('🧠 [TestMode] Using Smart Selection (adaptive algorithm)...');
-            newQueue = adaptiveWordSelector.calculateQueue(
-                allWords,
-                availablePool,  // 用户勾选的单词范围
-                targetCount,     // = availablePool.length × coverage
-                sessions
-            );
+            newQueue = smartPlan.words;
         } else {
             // Random Selection: Shuffle and pick from available pool
             console.log('🎲 [TestMode] Using Random Selection...');
@@ -373,25 +387,27 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
 
         console.log(`✓ Selected ${newQueue.length} words from ${availablePool.length} checked words (${coverage}% coverage)`);
 
-        // Content-signature guard: skip setQueue when the selected word set is
-        // unchanged. allWords (hence the inputs above) gets a new reference
-        // whenever the parent re-renders words — e.g. each time background image
-        // generation completes for a newly-added word. Without this guard that
-        // churn replaces `queue` with a fresh array of the same words, which used
-        // to cascade into the preload effect and reset progress to 0.
-        const currentSig = queueRef.current.map((w) => w.id).slice().sort().join('|');
-        const newSig = newQueue.map((w) => w.id).slice().sort().join('|');
-        if (newSig && newSig === currentSig) {
+        // Smart can reorder the same words as their learning state changes.
+        // Resource preloading still uses the separate, order-independent signature.
+        const currentIds = queueRef.current.map(word => word.id);
+        const newIds = newQueue.map(word => word.id);
+        if (!smartPlan) {
+            currentIds.sort();
+            newIds.sort();
+        }
+        if (newIds.length === currentIds.length && newIds.every((id, index) => id === currentIds[index])) {
             setIsOptimizing(false);
             return;
         }
 
+        const currentIdSet = new Set(currentIds);
+        if (newIds.length !== currentIds.length || newIds.some(id => !currentIdSet.has(id))) setIsResourcesLoaded(false);
         setQueue(newQueue);
         setIsOptimizing(false);
     };
 
     generateQueue();
-  }, [availablePool, coverage, isStarted, isSelectionConfirmed, allWords, sessions]);
+  }, [availablePool, coverage, isStarted, isSelectionConfirmed, smartPlan, targetCount]);
 
   useEffect(() => {
     // Cleanup audio on unmount
@@ -1309,42 +1325,44 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   }
 
   if (!isStarted) {
+    const canPrepareOrStart = availablePool.length > 0 && (!isSelectionConfirmed
+        || (queueMatchesPlan && isResourcesLoaded && !isOptimizing && !isRetryingAudio && missingResources.audio === 0));
     return (
-        <div className="fixed top-16 inset-x-0 bottom-0 bg-[#0a0a0a] flex flex-col items-center justify-center p-8 z-50 text-white">
+        <div className="fixed top-16 inset-x-0 bottom-0 bg-[#0a0a0a] flex flex-col overflow-y-auto px-6 py-5 z-50 text-white">
             {isSyncing && <SyncOverlay showForceExit={showForceExit} onForceExit={onCancel} />}
-            <div className="max-w-md w-full text-center">
-                <div className="w-36 h-36 bg-white/5 rounded-full flex items-center justify-center mx-auto mb-8 border border-white/10">
-                    <DailyCompanion day={companionDay} pose={isSelectionConfirmed && !isResourcesLoaded ? 'wait' : 'welcome'} size={152} />
+            <div className="m-auto max-w-md w-full text-center">
+                <div className="w-24 h-24 bg-white/5 rounded-full flex items-center justify-center mx-auto mb-4 border border-white/10">
+                    <DailyCompanion day={companionDay} pose={isSelectionConfirmed && !isResourcesLoaded ? 'wait' : 'welcome'} size={108} />
                 </div>
-                <h2 className="text-4xl font-headline mb-4 tracking-tight uppercase"><HoverTranslationText text="Ready to Vibe?" translation="准备开始了吗？" /></h2>
+                <h2 className="text-4xl font-headline mb-2 tracking-tight uppercase"><HoverTranslationText text="Ready to Vibe?" translation="准备开始了吗？" /></h2>
                 <p className="text-gray-400 mb-2 font-body leading-relaxed">
-                    <HoverTranslationText text="You're about to test" translation="即将测验" /> <span className="text-white font-bold">{isSelectionConfirmed ? queue.length : Math.max(1, Math.round((availablePool.length * tempCoverage) / 100))} <HoverTranslationText text="words" translation="个词" /></span>.
+                    <HoverTranslationText text="You're about to test" translation="即将测验" /> <span className="text-white font-bold">{smartPlan?.words.length ?? (isSelectionConfirmed ? queue.length : previewCount)} <HoverTranslationText text="words" translation="个词" /></span>.
                 </p>
-                <p className="text-xs text-gray-500 mb-8 font-body">
+                <p className="text-xs text-gray-500 mb-4 font-body">
                     <HoverTranslationText text="Listen carefully to the audio and spell the word correctly." translation="仔细听发音，正确拼写单词。" />
                 </p>
 
+                {smartPlan && <SmartSelectionOverview summary={smartPlan.summary} isZh={isZh} />}
+
                 {/* Coverage Slider */}
-                <div className="mb-10 w-full max-w-xs mx-auto text-left">
+                <div className="mb-5 w-full max-w-xs mx-auto text-left">
                     <div className="flex justify-between items-end mb-3">
                         <span className="text-[10px] font-mono text-gray-500 uppercase tracking-[0.2em]"><HoverTranslationText text="Test Coverage" translation="测验范围" /></span>
                         <span className="text-lg font-headline text-blue-500 leading-none">
-                            {tempCoverage}% <span className="text-xs text-gray-500 font-mono ml-1">({Math.max(1, Math.round((availablePool.length * tempCoverage) / 100))} <HoverTranslationText text="words" translation="个词" />)</span>
+                            {tempCoverage}% <span className="text-xs text-gray-500 font-mono ml-1">({previewCount} <HoverTranslationText text="words" translation="个词" />)</span>
                         </span>
                     </div>
                     <input 
                         type="range" 
                         min="1" 
-                        max="100" 
+                        max="100"
+                        aria-label={isZh ? '测验范围' : 'Test coverage'}
                         value={tempCoverage} 
                         onChange={(e) => setTempCoverage(parseInt(e.target.value))}
-                        onMouseUp={() => {
-                            setCoverage(tempCoverage);
-                            setIsSelectionConfirmed(true);
-                        }}
-                        onTouchEnd={() => {
-                            setCoverage(tempCoverage);
-                            setIsSelectionConfirmed(true);
+                        onMouseUp={confirmCoverage}
+                        onTouchEnd={confirmCoverage}
+                        onKeyUp={(event) => {
+                            if (/^(Arrow(Left|Right|Up|Down)|Home|End|PageUp|PageDown|Enter)$/.test(event.key)) confirmCoverage();
                         }}
                         className="w-full h-1 bg-gray-800 rounded-full appearance-none cursor-pointer accent-blue-500 hover:accent-blue-400 transition-all transition-thumb mb-2"
                     />
@@ -1355,7 +1373,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                 </div>
 
                 {/* Loading Progress Bar */}
-                <div className="mb-10 w-full max-w-xs mx-auto">
+                <div className="mb-5 w-full max-w-xs mx-auto">
                     <div className="h-1.5 w-full bg-gray-800 rounded-full overflow-hidden mb-2">
                          <div 
                             className={`h-full transition-all duration-300 ${!isSelectionConfirmed ? 'bg-gray-700' : (isResourcesLoaded && !isOptimizing) ? 'bg-green-500' : 'bg-blue-500'}`}
@@ -1447,12 +1465,11 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                     )}
                 </div>
 
-                <div className="flex flex-col gap-4">
+                <div className="flex flex-col gap-2">
                     <button 
                         onClick={() => {
                             if (!isSelectionConfirmed) {
-                                setCoverage(tempCoverage);
-                                setIsSelectionConfirmed(true);
+                                confirmCoverage();
                             } else {
                                 const now = Date.now();
                                 setIsStarted(true);
@@ -1467,9 +1484,9 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                                 resetWordTimingState();
                             }
                         }}
-                        disabled={isSelectionConfirmed && (!isResourcesLoaded || isOptimizing || isRetryingAudio || missingResources.audio > 0)}
-                        className={`w-full px-8 py-4 text-black rounded-2xl font-headline text-xl transition-all transform duration-300
-                            ${(!isSelectionConfirmed || (isResourcesLoaded && !isOptimizing && !isRetryingAudio && missingResources.audio === 0))
+                        disabled={!canPrepareOrStart}
+                        className={`w-full px-8 py-3 text-black rounded-2xl font-headline text-xl transition-all transform duration-300
+                            ${canPrepareOrStart
                                 ? 'bg-blue-500 hover:bg-blue-400 hover:scale-[1.02] active:scale-95 shadow-[0_0_20px_rgba(59,130,246,0.3)] cursor-pointer' 
                                 : 'bg-gray-800 text-gray-500 cursor-not-allowed opacity-50'}`}
                     >
@@ -1485,7 +1502,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                     </button>
                     <button 
                         onClick={() => handleExit('CANCEL')}
-                        className="w-full px-8 py-4 bg-transparent text-gray-500 rounded-2xl font-mono text-sm hover:text-white transition-colors"
+                        className="w-full px-8 py-3 bg-transparent text-gray-500 rounded-2xl font-mono text-sm hover:text-white transition-colors"
                     >
                         <HoverTranslationText text="GO BACK" translation="返回" />
                     </button>
@@ -1940,6 +1957,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                       value={isRevealed ? currentWord.text : inputValue}
                       onChange={handleTypingChange}
                       onEnter={checkAnswer}
+                      ariaLabel={isZh ? '输入单词' : 'Type the word'}
                       disabled={feedback === 'CORRECT' || isRevealed}
                       status={feedback === 'CORRECT' ? 'correct' : feedback === 'WRONG' ? 'wrong' : 'idle'}
                       showWordBlocks={hintLevel >= 1}
@@ -1947,7 +1965,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                   />
                 </div>
 
-                <div className="mt-8 flex items-center gap-6">
+                <div className="test-answer-actions mt-8 flex items-center gap-6">
                     {isRevealed ? (
                         <button 
                           onClick={() => handleNext(0)}
@@ -2010,21 +2028,21 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                                 )}
             </div>
 
-            {/* History Cards Zone */}
+            {/* Six 220px history cards and five 12px gaps. */}
             {historyItems.length > 0 && (
-                <div className="w-full max-w-4xl px-4 mt-12 pt-8 border-t border-white/5">
-                     <p className="text-[10px] font-mono text-gray-600 uppercase tracking-widest mb-4 flex items-center gap-2">
-                         <span className="material-symbols-outlined text-sm">history</span>
+                <section aria-labelledby="test-completed-words" className="w-full max-w-[1380px] mt-12 pt-8 border-t border-white/5">
+                     <h2 id="test-completed-words" className="text-[10px] font-mono text-gray-600 uppercase tracking-widest mb-4 flex items-center justify-center gap-2">
+                         <span className="material-symbols-outlined text-sm" aria-hidden="true">history</span>
                          <HoverTranslationText text="Completed Words" translation="已完成单词" />
-                     </p>
-                    <div className="flex flex-wrap gap-3 justify-center md:justify-start">
+                     </h2>
+                    <div className="flex flex-wrap justify-center gap-3">
                         {historyItems.map((result) => {
                             const word = allWords.find(w => w.id === result.id);
                             if (!word) return null;
                             return <HistoryCard key={result.id} result={result} word={word} />;
                         })}
                     </div>
-                </div>
+                </section>
             )}
         </div>
       </div>

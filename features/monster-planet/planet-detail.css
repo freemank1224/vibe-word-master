@@ -22,6 +22,10 @@
   color-scheme: dark;
   container-type: size;
 }
+.mp-detail:lang(zh) {
+  --mp-mono: 'Space Mono', var(--vocab-chinese-text, monospace);
+  font-family: var(--vocab-chinese-text, system-ui);
+}
 .mp-detail *, .mp-detail *::before, .mp-detail *::after { box-sizing: border-box; }
 .mp-detail h2, .mp-detail h3, .mp-detail p, .mp-detail dl, .mp-detail dd, .mp-detail ol { margin: 0; }
 .mp-detail button, .mp-detail select, .mp-detail input { font: inherit; color: inherit; }
@@ -94,6 +98,10 @@
 .mp-answer-form label,.mp-select-row { color: #e8e8f3; font-weight: 600; font-size: 12px; }
 .mp-map-actions { display: grid; gap: 18px; }
 .mp-map-actions > h3 { color: #fff; font-size: clamp(22px, 2.2cqw, 30px); line-height: 1.22; font-weight: 750; letter-spacing: -.025em; }
+.mp-detail:lang(zh) :is(.mp-section-title h3, .mp-map-actions > h3) {
+  font-family: var(--vocab-chinese-display, sans-serif);
+  letter-spacing: normal;
+}
 .mp-action-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; padding: 4px; border: 1px solid var(--mp-edge); border-radius: 10px; background: var(--mp-space); }
 .mp-action-tabs button { min-height: 39px; padding: 6px; line-height: 1.25; background: transparent; color: var(--mp-dim); font-size: 13px; font-weight: 650; }
 .mp-action-tabs .mp-icon { font-size: 18px; }

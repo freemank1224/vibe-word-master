@@ -59,6 +59,9 @@ function Icon({ name, size = 20 }: { name: 'coin' | 'crystal' | 'heart' | 'sound
 
 export default function MonsterSurf() {
   const { isZh, toggleLanguage } = useLanguage();
+  useEffect(() => {
+    document.title = isZh ? '怪兽冲浪 · 单词萌兽' : 'Monster Surf · Vocab Monster';
+  }, [isZh]);
   const t = (zh: string, en: string) => isZh ? zh : en;
   const session = useSurfSession();
   const sessionRef = useRef(session);

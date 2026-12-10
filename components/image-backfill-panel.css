@@ -1,0 +1,195 @@
+.image-backfill-panel {
+  --backfill-muted: #b5beca;
+  --backfill-line: #363e48;
+  --backfill-blue: #89b9ff;
+  --backfill-amber: #ffce94;
+  margin-bottom: 20px;
+  padding: 16px;
+  border: 1px solid var(--backfill-line);
+  border-radius: 8px;
+  background: #20242b;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+.image-backfill-panel h4 {
+  margin: 0;
+  color: #f2f5f9;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.image-backfill-panel p {
+  margin: 7px 0 0;
+  color: var(--backfill-muted);
+}
+
+.image-backfill-header,
+.image-backfill-progress-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.image-backfill-header p {
+  margin-top: 3px;
+}
+
+.image-backfill-header button {
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  background: transparent;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.image-backfill-start {
+  color: var(--backfill-blue);
+}
+
+.image-backfill-stop {
+  color: var(--backfill-amber);
+}
+
+.image-backfill-header button:hover:not([aria-disabled]) {
+  background: #373f4b;
+}
+
+.image-backfill-header button[aria-disabled="true"] {
+  opacity: .65;
+  cursor: wait;
+}
+
+.image-backfill-header button:focus-visible,
+.image-backfill-batches:focus-visible {
+  outline: 2px solid var(--backfill-blue);
+  outline-offset: 3px;
+}
+
+.image-backfill-progress-heading {
+  margin: 12px 0 5px;
+  color: var(--backfill-muted);
+}
+
+.image-backfill-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.image-backfill-state::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  content: '';
+}
+
+.image-backfill-state[data-state="running"] {
+  color: var(--backfill-blue);
+}
+
+.image-backfill-state[data-state="stopped"] {
+  color: var(--backfill-amber);
+}
+
+.image-backfill-state[data-state="completed"] {
+  color: #86dcaa;
+}
+
+.image-backfill-panel progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  appearance: none;
+  border: 0;
+  border-radius: 6px;
+  background: var(--backfill-line);
+  color: var(--backfill-blue);
+}
+
+.image-backfill-panel progress::-webkit-progress-bar {
+  background: var(--backfill-line);
+}
+
+.image-backfill-panel progress::-webkit-progress-value {
+  background: var(--backfill-blue);
+}
+
+.image-backfill-panel progress::-moz-progress-bar {
+  background: var(--backfill-blue);
+}
+
+.image-backfill-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.45fr);
+  gap: 10px;
+  margin: 12px 0 0;
+}
+
+.image-backfill-metrics dt {
+  color: var(--backfill-muted);
+}
+
+.image-backfill-metrics dd {
+  margin: 1px 0 0;
+  color: #f2f5f9;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.image-backfill-batches {
+  max-height: 174px;
+  overflow: auto;
+  margin-top: 12px;
+  border: 1px solid var(--backfill-line);
+  border-radius: 5px;
+}
+
+.image-backfill-batches table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.image-backfill-batches caption {
+  padding: 6px 8px;
+  text-align: left;
+  font-weight: 700;
+}
+
+.image-backfill-batches thead {
+  position: sticky;
+  top: 0;
+  background: #2b323b;
+  color: #d6dfe9;
+}
+
+.image-backfill-batches th,
+.image-backfill-batches td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--backfill-line);
+}
+
+.image-backfill-batches tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.image-backfill-batches small {
+  display: block;
+  color: var(--backfill-amber);
+}
+
+.image-backfill-panel p.image-backfill-updated {
+  font-size: 11px;
+}
+
+.image-backfill-panel p.image-backfill-error {
+  color: #ffaeae;
+}

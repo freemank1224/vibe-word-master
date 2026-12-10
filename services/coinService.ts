@@ -41,9 +41,9 @@ export interface WalletState {
  */
 export const claimDailyLoginReward = async (): Promise<DailyLoginReward | null> => {
   try {
-    const { data, error } = await supabase.rpc('claim_daily_login_reward');
-    if (error) {
-      console.error('[coinService] claimDailyLoginReward error:', error.message);
+    const { data, error } = await supabase.rpc('claim_daily_login_reward').abortSignal(AbortSignal.timeout(15000));
+    if (error || data?.error) {
+      console.error('[coinService] claimDailyLoginReward error:', error?.message ?? data.error);
       return null;
     }
     return (data as DailyLoginReward) ?? null;

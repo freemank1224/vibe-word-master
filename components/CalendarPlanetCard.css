@@ -123,6 +123,11 @@
   color: #9a9ab5;
   font: 500 10px/1.35 "Space Mono", ui-monospace, monospace;
 }
+
+.calendar-planet-kicker:lang(zh),
+.calendar-planet-open-label:lang(zh),
+.calendar-planet-switch:lang(zh) { font-family: var(--vocab-chinese-text, system-ui); }
+
 .calendar-planet-switch:hover, .calendar-planet-switch:focus-visible { color: #00f0ff; background: #3a3a52; }
 .calendar-planet-switch:focus-visible { outline: 2px solid #00f0ff; }
 .calendar-planet-pips { display: inline-flex; align-items: center; gap: 3px; }

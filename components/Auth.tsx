@@ -252,7 +252,7 @@ export const Auth: React.FC<AuthProps> = ({ onForgotPassword }) => {
         <div className="w-full max-w-md bg-light-charcoal/80 backdrop-blur-xl p-8 [@media(max-height:820px)]:p-5 rounded-3xl border border-white/10 shadow-2xl animate-in fade-in zoom-in duration-500 relative z-10">
           <DailyCompanion pose="welcome" size={144} className="daily-companion--corner" />
           <div className="text-center mb-8 [@media(max-height:820px)]:mb-4">
-            <h1 className="font-headline text-4xl text-white tracking-tight"><HoverTranslationText text="VOCAB MONSTER" translation="词汇怪兽" /></h1>
+            <h1 className="font-headline text-4xl text-white tracking-tight"><HoverTranslationText text="VOCAB MONSTER" translation="单词萌兽" /></h1>
             <p className="font-mono text-xs text-text-dark uppercase tracking-widest mt-2"><HoverTranslationText text="Learn & practise like a monster" translation="像怪兽一样学习与练习" /></p>
           </div>
 

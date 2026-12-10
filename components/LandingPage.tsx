@@ -3,20 +3,33 @@ import { DailyCompanion } from './DailyCompanion';
 import { playCompanionSound } from '../utils/companionSound';
 import { LargeWordInput } from './LargeWordInput';
 import { Confetti } from './Confetti';
-import { useT } from '../hooks/useT';
 import { useLanguage } from '../contexts/LanguageContext';
+import { translations } from '../i18n/translations';
 
 interface LandingPageProps {
   onStart: () => void;
 }
 
 export const LandingPage: React.FC<LandingPageProps> = ({ onStart }) => {
-  const t = useT();
-  const { isZh, toggleLanguage } = useLanguage();
+  const { language: preferredLanguage, setLanguage: setPreferredLanguage } = useLanguage();
+  const [language, setLanguage] = useState(preferredLanguage);
+  const isZh = language === 'zh';
+  const nextLanguage = isZh ? 'en' : 'zh';
+  const t = translations[language];
   const [demoWord, setDemoWord] = useState('');
   const [demoStatus, setDemoStatus] = useState<'idle' | 'correct' | 'wrong'>('idle');
   const [showConfetti, setShowConfetti] = useState(false);
-  
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setLanguage(nextLanguage), 5000);
+    return () => window.clearTimeout(timer);
+  }, [nextLanguage]);
+
+  const switchLanguage = () => {
+    setLanguage(nextLanguage);
+    setPreferredLanguage(nextLanguage);
+  };
+
   useEffect(() => {
     let mounted = true;
     let timeoutId: NodeJS.Timeout;
@@ -82,7 +95,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStart }) => {
   }, []);
 
   return (
-    <div className="min-h-screen bg-charcoal text-white flex flex-col items-center justify-center relative overflow-hidden">
+    <div lang={isZh ? 'zh-CN' : 'en'} className="min-h-screen bg-charcoal font-body text-white flex flex-col items-center justify-center relative overflow-hidden">
         <style>{`
           @keyframes breathe {
             0%, 100% { opacity: 0.3; transform: scale(1); }
@@ -134,7 +147,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStart }) => {
                     >
                         <span className="relative z-10 flex items-center gap-3">
                           {t.startNow}
-                            <span className="material-symbols-outlined text-3xl group-hover:translate-x-1 transition-transform">arrow_forward</span>
+                            <span className="material-symbols-outlined text-3xl group-hover:translate-x-1 transition-transform" aria-hidden="true">arrow_forward</span>
                         </span>
                         <div className="absolute inset-0 bg-white/20 rounded-xl opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
                     </button>
@@ -151,7 +164,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStart }) => {
                 <div className="relative bg-light-charcoal/80 backdrop-blur-xl border border-white/10 rounded-3xl p-6 md:p-8 shadow-2xl transform rotate-[-2deg] hover:rotate-0 transition-transform duration-500">
                     <div className="mb-6 flex justify-between items-center opacity-50">
                         <button
-                          onClick={toggleLanguage}
+                          type="button"
+                          onClick={switchLanguage}
                           className="w-12 h-12 rounded-full bg-mid-charcoal hover:bg-electric-blue/30 hover:border hover:border-electric-blue/60 transition-all duration-300 font-headline text-xl text-electric-blue hover:text-white flex items-center justify-center cursor-pointer select-none"
                           title={isZh ? '切换到英文' : 'Switch to Chinese'}
                           aria-label={isZh ? '切换到英文' : 'Switch to Chinese'}
@@ -164,19 +178,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStart }) => {
                     <div className="space-y-6">
                         <div className="text-center space-y-2">
                           <div className="text-electric-blue font-mono text-sm">{t.challengeMode}</div>
-                          <div className="font-headline text-3xl text-white">{t.typeTheWord}</div>
+                          <h2 className="font-headline text-3xl text-white">{t.typeTheWord}</h2>
                         </div>
 
                         <div inert className="pointer-events-none flex justify-center w-full overflow-hidden">
                              {/* Container to constrain width */}
-                             <div className="w-[85%] max-w-full"> 
+                             <div className="w-full md:[&_input]:!text-[7rem]">
                                 <LargeWordInput 
                                     autoFocus={false}
                                     manageFocus={false}
                                     value={demoWord}
                                     onChange={() => {}}
                                     status={demoStatus}
-                                    placeholder="TYPE HERE..."
+                                    maxWidth="100%"
+                                    placeholder={isZh ? '输入' : 'TYPE'}
                                 />
                              </div>
                         </div>
@@ -204,7 +219,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStart }) => {
 
         {/* Footer */}
         <div className="absolute bottom-6 w-full text-center text-white/20 font-mono text-xs">
-            {isZh ? '© 2026 词汇怪兽。保留所有权利。' : '© 2026 VOCAB MONSTER INC. ALL RIGHTS RESERVED.'}
+            {isZh ? '© 2026 单词萌兽。保留所有权利。' : '© 2026 VOCAB MONSTER INC. ALL RIGHTS RESERVED.'}
         </div>
     </div>
   );

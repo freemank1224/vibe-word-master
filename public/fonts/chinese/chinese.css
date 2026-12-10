@@ -1,0 +1,12 @@
+@font-face {
+  font-family: 'Vocab Display SC';
+  src: url('./vocab-display-sc.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+:root {
+  --vocab-chinese-text: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', system-ui, sans-serif;
+  --vocab-chinese-display: 'Vocab Display SC', var(--vocab-chinese-text);
+}

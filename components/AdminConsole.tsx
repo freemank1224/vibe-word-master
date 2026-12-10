@@ -1,9 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { adminService, AdminStats } from '../services/adminService';
+import React, { useCallback, useState, useEffect, useRef } from 'react';
+import { adminService, type AdminStats } from '../services/adminService';
 import { AISettings, AEServiceProvider, AITask } from '../services/ai/settings';
-import { generateImagesForMissingWords, cancelGeneration } from '../services/imageGenerationTask';
-import { getCurrentUserId } from '../services/dataService';
 import { HoverTranslationText } from './HoverTranslationText';
+import { ImageBackfillPanel } from './ImageBackfillPanel';
 
 const PANEL_STYLE: React.CSSProperties = {
   position: 'fixed',
@@ -161,8 +160,6 @@ export const AdminConsole: React.FC<{ onClose: () => void, onDataChange?: () => 
   });
   const [logs, setLogs] = useState<string[]>([]);
   const [stats, setStats] = useState<AdminStats | null>(null);
-  const [isRunning, setIsRunning] = useState(false);
-  const [isSyncing, setIsSyncing] = useState(false);
   
   const logEndRef = useRef<HTMLDivElement>(null);
 
@@ -171,32 +168,17 @@ export const AdminConsole: React.FC<{ onClose: () => void, onDataChange?: () => 
   };
 
   useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (logs.length > 0) logEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [logs]);
 
-  useEffect(() => {
-    loadStats();
-  }, []);
-
-  const loadStats = async () => {
+  const loadStats = useCallback(async () => {
     const s = await adminService.getStats();
     setStats(s);
-  };
+  }, []);
 
-  const handleSync = async () => {
-    if (isSyncing || isRunning) return;
-    try {
-      setIsSyncing(true);
-      addLog("Starting Dictionary Sync...");
-      await adminService.seedAllDictionaries((msg) => addLog(msg));
-      loadStats();
-      onDataChange?.();
-    } catch (e: any) {
-      addLog(`Error: ${e.message}`);
-    } finally {
-      setIsSyncing(false);
-    }
-  };
+  useEffect(() => {
+    if (unlocked && activeTab === 'dashboard') void loadStats();
+  }, [activeTab, loadStats, unlocked]);
 
   const handleClear = async () => {
     if (!confirm("DANGER: This will delete ALL images for the current user. Are you sure?")) return;
@@ -207,36 +189,6 @@ export const AdminConsole: React.FC<{ onClose: () => void, onDataChange?: () => 
       onDataChange?.();
     } catch (e: any) {
       addLog(`Error: ${e.message}`);
-    }
-  };
-
-  const toggleGeneration = async () => {
-    if (isRunning) {
-      cancelGeneration();
-      setIsRunning(false);
-      addLog("Stopping generation...");
-    } else {
-      const userId = await getCurrentUserId();
-      if (!userId) {
-          addLog("Error: Not authenticated. Cannot start generation.");
-          return;
-      }
-
-      setIsRunning(true);
-      addLog("Starting Background Generation Loop...");
-      
-      generateImagesForMissingWords(
-          userId,
-          (msg) => addLog(msg),
-          (wordId, path) => {
-              // Refresh stats occasionally
-              if (Math.random() > 0.2) loadStats();
-          }
-      ).then(() => {
-          setIsRunning(false);
-          addLog("Background generation finished.");
-          loadStats();
-      });
     }
   };
 
@@ -259,6 +211,7 @@ export const AdminConsole: React.FC<{ onClose: () => void, onDataChange?: () => 
       <div style={CONTENT_STYLE}>
         {activeTab === 'dashboard' && (
           <>
+            <ImageBackfillPanel onSettled={loadStats} />
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '20px' }}>
               <div style={{ background: '#252525', padding: '10px', borderRadius: '8px' }}>
                 <div style={{ fontSize: '12px', color: '#888' }}><HoverTranslationText text="Active Unique Words" translation="活跃去重总词库" /></div>
@@ -299,32 +252,7 @@ export const AdminConsole: React.FC<{ onClose: () => void, onDataChange?: () => 
               />
             </div>
 
-            <div style={{ background: '#202020', border: '1px solid #333', borderRadius: '8px', padding: '10px 12px', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <div style={{ width: '10px', height: '10px', borderRadius: '50%', background: isRunning ? '#22c55e' : '#555' }}></div>
-              <div style={{ fontSize: '12px', color: '#cfcfcf' }}>
-                {isRunning
-                  ? <HoverTranslationText text="Image generation loop is running" translation="图像生成循环运行中" />
-                  : <HoverTranslationText text="Image generation loop is idle" translation="图像生成循环空闲" />}
-              </div>
-            </div>
-
             <div style={{ marginBottom: '20px' }}>
-              <button 
-                style={{
-                    padding: '8px 16px', 
-                    borderRadius: '4px', 
-                    border: 'none', 
-                    cursor: (isSyncing && !isRunning) ? 'not-allowed' : 'pointer', 
-                    marginRight: '8px', 
-                    fontWeight: 'bold', 
-                    backgroundColor: isRunning ? '#ff9800' : (isSyncing ? '#666' : 'rgb(74, 144, 226)'), 
-                    color: 'white'
-                }} 
-                onClick={toggleGeneration}
-                disabled={isSyncing}
-              >
-                {isRunning ? '停止自动后台生成' : '开始自动后台生成'}
-              </button>
               <button style={{...BUTTON_STYLE, backgroundColor: '#f44336'}} onClick={handleClear}>清空图片</button>
             </div>
             

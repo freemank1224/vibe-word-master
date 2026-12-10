@@ -76,7 +76,8 @@ export function CalendarPlanetCard({ stats, tourOpen = false, planet, userId, on
     setExpanded(true);
   }
 
-  const openLabel = isZh ? '展开 Monster Planet 星球地图' : 'Open Monster Planet map';
+  const planetTitle = isZh ? '怪兽星球' : 'Monster Planet';
+  const openLabel = isZh ? `展开${planetTitle}地图` : `Open ${planetTitle} map`;
   const previewHint = isZh ? '拖动或用方向键旋转，单击或按 Enter 展开星图' : 'Drag or use the arrow keys to rotate. Click or press Enter to open the map.';
   const switchLabel = planetVisible
     ? (isZh ? '切换到学习日历' : 'Show study calendar')
@@ -103,7 +104,7 @@ export function CalendarPlanetCard({ stats, tourOpen = false, planet, userId, on
           <div className="calendar-planet-back" aria-hidden={!planetVisible} inert={!planetVisible}>
             <div className="calendar-planet-heading">
               <span className="calendar-planet-kicker">{isZh ? '点亮地球' : 'Light up the planet'}</span>
-              <h3>Monster Planet</h3>
+              <h3>{planetTitle}</h3>
             </div>
             <div className="calendar-planet-mini" aria-hidden="true">
               <PlanetGlobe mini previewControl={opener} onPreviewPressChange={setPreviewPressed} active={planetVisible && inView && visible && !expanded} owners={owners} directory={directory} isZh={isZh} />
@@ -127,7 +128,7 @@ export function CalendarPlanetCard({ stats, tourOpen = false, planet, userId, on
           {planetVisible ? (isZh ? '日历' : 'Calendar') : (isZh ? '星球' : 'Planet')}
         </button>
       </div>
-      <dialog ref={dialog} className="calendar-planet-dialog" aria-label="Monster Planet" data-ui-sound="backdrop"
+      <dialog ref={dialog} className="calendar-planet-dialog" aria-label={planetTitle} data-ui-sound="backdrop"
         onKeyDown={event => {
           if (event.key !== 'Tab') return;
           const controls = [...event.currentTarget.querySelectorAll<HTMLElement>(
