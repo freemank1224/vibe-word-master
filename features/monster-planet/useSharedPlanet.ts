@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { requestPlanetActivityPage, requestPlanetOwnerStats, requestPlanetWorld, type CloudPlanetSnapshot, type PlanetCommand } from './planetCloud';
 import { supabase } from '../../lib/supabaseClient';
+import { subscribePlanetActivity } from './planetActivitySubscription';
 import { restoreSeenLand, unseenLand, type SeenLand } from './planetClaimHistory';
 import { getPlanetOwner, type PlanetOwner } from './planetOwners';
 
@@ -79,9 +80,7 @@ export function useSharedPlanet(userId: string) {
       if (inFlight.current) refreshAfterRequest.current = true;
       else void run();
     };
-    const channel = userId ? supabase.channel('planet-activity:' + userId)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'monster_planet_activity_signal' }, refresh)
-      .subscribe() : undefined;
+    const unsubscribe = userId ? subscribePlanetActivity(supabase.realtime, userId, refresh) : undefined;
     refresh();
     const timer = window.setInterval(refresh, 30_000);
     window.addEventListener('focus', refresh);
@@ -92,7 +91,7 @@ export function useSharedPlanet(userId: string) {
       generation.current++;
       refreshAfterRequest.current = false;
       inFlight.current = null;
-      if (channel) void supabase.removeChannel(channel);
+      unsubscribe?.();
       window.clearInterval(timer);
       window.removeEventListener('focus', refresh);
       window.removeEventListener('online', refresh);
