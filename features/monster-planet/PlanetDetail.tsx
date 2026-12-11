@@ -1,8 +1,11 @@
-import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { playCompanionSound, playInteractionSound } from '../../utils/companionSound';
 import { DailyCompanion } from '../../components/DailyCompanion';
 import { useLocalMonsterDay } from '../../hooks/useLocalMonsterDay';
 import type { Language } from '../../contexts/LanguageContext';
+import { PlanetActivityInbox } from './PlanetActivityInbox';
+import { PlanetUnlockNotice } from './PlanetUnlockNotice';
+import type { ClaimMarker } from './planetConquest';
 import { PlanetGlobe } from './PlanetGlobe';
 import { PlanetOwnerLegend } from './PlanetOwnerLegend';
 import { PlanetTerritoryRanking } from './PlanetTerritoryRanking';
@@ -23,6 +26,7 @@ interface PlanetDetailProps {
   shared?: SharedPlanet;
   onSwitchMode?: () => void;
   onStudy?: () => void;
+  rankingRequest?: number;
   weekdayPortraits?: readonly string[];
   active?: boolean;
   onClose?: () => void;
@@ -41,7 +45,7 @@ function cloudMessage(code: string, isZh: boolean) {
 }
 const initialView = { center: mineHomeDot, zoom: 1, reset: 0 };
 
-export function PlanetDetail({ isZh, onLanguageChange, active = true, onClose, planet: [g, setGame], shared, onSwitchMode, onStudy, weekdayPortraits }: PlanetDetailProps) {
+export function PlanetDetail({ isZh, onLanguageChange, active = true, onClose, planet: [g, setGame], shared, onSwitchMode, onStudy, weekdayPortraits, rankingRequest = 0 }: PlanetDetailProps) {
   const t = (zh: string, en: string) => isZh ? zh : en;
   const weekday = useLocalMonsterDay();
   const [greeting, setGreeting] = useState({ weekday: -1, count: 0 });
@@ -54,6 +58,7 @@ export function PlanetDetail({ isZh, onLanguageChange, active = true, onClose, p
   const viewer = shared?.userId ?? 'mine';
   const directory = shared?.directory;
   const owners = shared ? shared.owners : g.owners;
+  const localClaims = useMemo(() => new Map(Object.entries(g.recentClaims ?? {})), [g.recentClaims]);
   const stage = shared ? 'map' : g.stage;
   const home = getPlanetOwner(viewer, directory).home ?? mineHomeDot;
   const [view, setView] = useState(() => ({ ...initialView, center: home }));
@@ -67,11 +72,34 @@ export function PlanetDetail({ isZh, onLanguageChange, active = true, onClose, p
   const panelRef = useRef<HTMLElement>(null);
   const answerRef = useRef<HTMLInputElement>(null);
   const restore = useRef(false);
+  const lastRanking = useRef(0);
+  const openRanking = useCallback(() => {
+    const ranking = panelRef.current?.querySelector<HTMLDetailsElement>('.mp-territory-ranking');
+    if (!ranking) return false;
+    ranking.open = true;
+    ranking.querySelector('summary')?.focus({ preventScroll: true });
+    return true;
+  }, []);
+  useLayoutEffect(() => {
+    if (active && rankingRequest > lastRanking.current && openRanking()) lastRanking.current = rankingRequest;
+  }, [rankingRequest, active, !!shared?.world, openRanking]);
   const [action, setAction] = useState<'expand' | 'challenge'>('expand');
   const globeArea = useRef<HTMLDivElement>(null);
   const announcedGrowth = useRef(0);
-  const [growthRipple, setGrowthRipple] = useState<{ id: string; sequence: number }>();
+  const [growthRipple, setGrowthRipple] = useState<(ClaimMarker & { sequence: number; count: number })>();
+  const settlingPractice = useRef(false);
+  useEffect(() => {
+    if (!growthRipple) return;
+    const timer = window.setTimeout(() => setGrowthRipple(undefined), 4800);
+    return () => window.clearTimeout(timer);
+  }, [growthRipple]);
   const [growthCount, setGrowthCount] = useState(0);
+  const showClaim = useCallback((claim: ClaimMarker & { sequence: number; count: number }) => {
+    setGrowthCount(claim.count);
+    setGrowthRipple({ ...claim, owner: viewer });
+    setView(old => ({ ...old, center: claim.id, reset: old.reset + 1 }));
+    playCompanionSound('territory');
+  }, [viewer]);
   const focusAnswer = () => answerRef.current?.focus({ preventScroll: true });
   useLayoutEffect(() => {
     if (!active) return;
@@ -84,19 +112,23 @@ export function PlanetDetail({ isZh, onLanguageChange, active = true, onClose, p
   }, [active, stage, g.round]);
 
   useLayoutEffect(() => {
-    if (!active || stage !== 'map') return;
+    if (!active) return;
+    if (!shared && settlingPractice.current && stage === 'result') {
+      settlingPractice.current = false;
+      if (g.target && g.lastLit?.id === g.target && g.lastLit.kind === 'duel' && tally(g.stats) > tally(g.rivalStats)) {
+        showClaim({ ...g.lastLit, count: 1 });
+      }
+    }
+    if (stage !== 'map') return;
     const growth = shared ? shared.acknowledgeMap() : unreadPlanetGrowth(g);
     if (!growth || growth.sequence <= announcedGrowth.current) return;
     announcedGrowth.current = growth.sequence;
-    setGrowthCount(growth.count);
-    setGrowthRipple(growth);
-    setView(old => ({ ...old, center: growth.id, reset: old.reset + 1 }));
-    playCompanionSound('sparkle');
+    showClaim(growth);
     if (!shared) setGame(old => acknowledgePlanetGrowth(old, growth.sequence));
-  }, [active, g, setGame, stage, shared]);
+  }, [active, g, setGame, stage, shared, showClaim]);
 
   useLayoutEffect(() => {
-    if (!active || stage !== 'map') {
+    if (!active || (stage !== 'map' && stage !== 'result')) {
       setGrowthCount(0);
       setGrowthRipple(undefined);
     }
@@ -142,8 +174,11 @@ export function PlanetDetail({ isZh, onLanguageChange, active = true, onClose, p
     restore.current = true;
     setGame(old => old.stage === g.stage && old.target === g.target ? move(old, action) : old);
     if (action === 'settle') {
-      centerOn(tally(g.stats) < tally(g.rivalStats) ? g.stake! : g.target!);
-      playCompanionSound('sparkle');
+      settlingPractice.current = true;
+      if (tally(g.stats) <= tally(g.rivalStats)) {
+        centerOn(tally(g.stats) < tally(g.rivalStats) ? g.stake! : g.target!);
+        playCompanionSound('sparkle');
+      }
     }
   };
   const submitAnswer = (event: React.FormEvent) => {
@@ -205,7 +240,7 @@ export function PlanetDetail({ isZh, onLanguageChange, active = true, onClose, p
         <h2 id="monster-planet-detail-title">{t('怪兽星球', 'Monster Planet')}</h2>
         <p aria-live="polite">{greeted ? (greeting.count % 2 ? t('嗨，一起点亮大陆吧！', 'Hi! Let’s light up the land!') : t('一起点亮下一点！', 'Let’s light the next dot!')) : t('点亮地球', 'Light up the world')}</p>
       </div></div>
-      <div className="mp-bar-tools"><span className="mp-demo-tag"><i />{shared ? t('共享星图', 'Shared world') : t('本地试玩 · 示例玩家', 'Local demo · sample players')}</span>
+      <div className="mp-bar-tools">{shared && <PlanetActivityInbox shared={shared} isZh={isZh} active={active} placement="detail" onRanking={openRanking} />}<span className="mp-demo-tag"><i />{shared ? t('共享星图', 'Shared world') : t('本地试玩 · 示例玩家', 'Local demo · sample players')}</span>
         <div className="mp-language" role="group" aria-label={t('界面语言', 'Interface language')}>
           {(['zh', 'en'] as const).map(language => {
             const chinese = language === 'zh';
@@ -223,7 +258,7 @@ export function PlanetDetail({ isZh, onLanguageChange, active = true, onClose, p
       </div>
     </header>
     <div className="mp-body">
-      <section className="mp-atlas" aria-label={t('可旋转的三维像素星球', 'Rotatable 3D pixel planet')}>
+      <section className="mp-atlas" data-celebrating={!!growthRipple || undefined} aria-label={t('可旋转的三维像素星球', 'Rotatable 3D pixel planet')}>
         <div className="mp-atlas-top"><h3>{t('大陆星图', 'Continental atlas')}</h3>
           <div className="mp-view-tools">
             <button type="button" className="mp-home" onClick={() => { centerOn(home, true); focusAnswer(); }} title={t('定位我的领地', 'Locate my land')} aria-label={t('定位我的领地', 'Locate my land')}><Icon name="gps_fixed" /></button>
@@ -231,13 +266,18 @@ export function PlanetDetail({ isZh, onLanguageChange, active = true, onClose, p
             <span>{Math.round(view.zoom * 100)}%</span>
             <button type="button" disabled={view.zoom >= 2.3} onClick={() => changeZoom(1)} aria-label={t('放大星球', 'Zoom in')}>+</button>
           </div></div>
-        <div className="mp-globe-area" ref={globeArea} data-ui-sound="off" onPointerUp={stage === 'turn' ? focusAnswer : undefined}>
-          <PlanetGlobe active={active} isZh={isZh} owners={owners} directory={directory} homeMarkers={markers} selected={stage === 'map' ? undefined : g.selected} stake={shared ? activeDuel?.stake : stage === 'map' ? undefined : g.stake}
-            target={shared ? activeDuel?.target : stage === 'map' ? undefined : g.target} lastLit={stage === 'result' && g.lastLit?.kind === 'duel' ? g.lastLit : growthRipple} onPick={pick} view={view} onZoomChange={onGlobeZoom} />
+        <div className="mp-globe-area" ref={globeArea} data-ui-sound="off" onPointerUp={event => { if (stage === 'turn' && event.target instanceof HTMLCanvasElement) focusAnswer(); }}>
+          <PlanetGlobe recentClaims={shared ? shared.recentClaims : localClaims}
+            profileStats={shared?.profileStats} practiceScores={!shared ? g.scores : undefined}
+            onProfileDismiss={stage === 'turn' ? focusAnswer : undefined}
+            challengeViewer={stage === 'map' && !activeDuel && !shared?.busy && [...owners.values()].includes(viewer) ? viewer : undefined}
+            active={active} isZh={isZh} owners={owners} directory={directory} homeMarkers={markers} selected={stage === 'map' ? undefined : g.selected} stake={shared ? activeDuel?.stake : stage === 'map' ? undefined : g.stake}
+            target={shared ? activeDuel?.target : stage === 'map' ? undefined : g.target} lastLit={growthRipple} onPick={pick} view={view} onZoomChange={onGlobeZoom} />
         </div>
+        {growthRipple && <PlanetUnlockNotice key={growthRipple.sequence} dot={growthRipple.id} count={growthRipple.count} isZh={isZh} />}
         <div className="mp-atlas-bottom">
           <PlanetOwnerLegend owners={owners} directory={directory} isZh={isZh} onSelectOwner={stage === 'map' ? locateOwner : undefined} />
-          <div className="mp-atlas-guide"><span><i className="mp-dot mp-neutral" />{t('无主大陆', 'Vacant land')}</span><p>{t('拖动旋转 · 滚轮缩放 · 点选陆地点', 'Drag to rotate · Scroll to zoom · Click a land dot')}</p></div>
+          <div className="mp-atlas-guide"><span><i className="mp-recent-key" />{t('金环 · 24 小时内新领地', 'Gold ring · claimed in the last 24h')}</span><span><i className="mp-dot mp-neutral" />{t('无主大陆', 'Vacant land')}</span><p>{t('拖动旋转 · 滚轮缩放 · 点选领地查看领主', 'Drag to rotate · Scroll to zoom · Click a dot to inspect its lord')}</p></div>
         </div>
       </section>
       <section className="mp-sidebar" ref={panelRef} aria-label={t('领地行动', 'Territory actions')}>
@@ -281,7 +321,7 @@ export function PlanetDetail({ isZh, onLanguageChange, active = true, onClose, p
             </details>
           </div>
           <div id="mp-panel-challenge" className="mp-action-panel" role="tabpanel" aria-labelledby="mp-tab-challenge" hidden={action !== 'challenge'}>
-            <p>{t('在星球上点击其他玩家的彩色领点，即可向对方发出挑战。系统会自动为你选取一个领点作押。', 'Click another player’s colored dot on the globe to challenge them. One of your dots is automatically selected as your stake.')}</p>
+            <p>{t('点选其他玩家的彩色领点，在领主档案内发起挑战。系统会自动为你选取一个领点作押。', 'Click a rival’s colored dot, then challenge them from their profile. One of your dots is automatically selected as your stake.')}</p>
             <p>{t('双方各押一个领点。对方应战后，次日比拼三回合单词任务。总分高者赢得对方押点，平局则各自保留。', 'Each player stakes one dot. Once your rival accepts, play three word rounds the next day. The higher total wins the other dot. On a tie, both players keep their land.')}</p>
           </div>
         </section>}

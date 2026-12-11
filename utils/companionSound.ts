@@ -1,13 +1,13 @@
 import { getLocalMonsterDay } from './localMonsterDay.ts';
 import type { InteractionCue } from './interactionSounds';
 
-export type CompanionSound = 'peek' | 'page' | 'happy' | 'hello' | 'sparkle' | 'rest';
+export type CompanionSound = 'peek' | 'page' | 'happy' | 'hello' | 'sparkle' | 'territory' | 'rest';
 
 const storageKey = 'vibe_companion_sound';
 const sampleRate = 24000;
 const tau = 2 * Math.PI;
 const durations: Record<CompanionSound | InteractionCue, number> = {
-  peek: 0.40, page: 0.29, happy: 0.36, hello: 0.41, sparkle: 0.44, rest: 0.32,
+  peek: 0.40, page: 0.29, happy: 0.36, hello: 0.41, sparkle: 0.44, territory: 0.94, rest: 0.32,
   press: 0.042, select: 0.060, hover: 0.030,
 };
 // Lower, rounder voices for the large sleepy monsters, lighter voices for the smaller ones.
@@ -165,6 +165,13 @@ function bufferFor(ctx: AudioContext, cue: CompanionSound | InteractionCue, day:
     case 'happy':
       syllable(samples, 0, 0.13, pitch, [348, 465, 530], [340, 440, 1300, 1950]);
       syllable(samples, 0.145, 0.19, pitch, [420, 226, 202], [610, 305, 1160, 820]);
+      break;
+    case 'territory':
+      chime(samples, 0, 392);
+      chime(samples, 0.13, 494);
+      chime(samples, 0.26, 587);
+      chime(samples, 0.45, 784);
+      chime(samples, 0.48, 988);
       break;
     case 'sparkle':
       chime(samples, 0, 720 * pitch);

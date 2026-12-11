@@ -54,7 +54,7 @@ test('companion cues produce bounded audio and respect mute, user activation and
   assert.equal(played.length, 0, 'a blocked hover is discarded, and priming is silent');
   state = 'running';
   activation.hasBeenActive = true;
-  const cues: CompanionSound[] = ['peek', 'page', 'hello', 'happy', 'sparkle', 'rest'];
+  const cues: CompanionSound[] = ['peek', 'page', 'hello', 'happy', 'sparkle', 'territory', 'rest'];
   for (const cue of cues) {
     playCompanionSound(cue, 0);
     const signal = played.at(-1)!;

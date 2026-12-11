@@ -1,4 +1,6 @@
 import type { Dispatch, SetStateAction } from 'react';
+import { recentClaimWindow } from './planetClaimHistory.ts';
+import { growthClaim, type ClaimMarker } from './planetConquest.ts';
 import { mineHomeDot, nearestPlanetDot, planetDots } from './planetDots.ts';
 import { createPlanetEffort, creditPlanetReview, normalizeStudyWord, type PlanetEffort } from './planetEffort.ts';
 import { getPlanetOwner, initialPlanetOwners, initialPlanetScores, type PlanetOwnerMap } from './planetOwners.ts';
@@ -9,7 +11,7 @@ export type Stage = 'map' | 'invite' | 'booked' | 'ready' | 'turn' | 'score' | '
 export type Scenario = 'normal' | 'match' | 'tough';
 type Stats = { attempted: number; correct: number; starred: number };
 type Notice = [zh: string, en: string];
-interface GrowthMarker { id: string; sequence: number }
+interface GrowthMarker extends ClaimMarker { id: string; sequence: number }
 export interface PlanetGame {
   owners: PlanetOwnerMap;
   effort: PlanetEffort;
@@ -19,6 +21,7 @@ export interface PlanetGame {
   creditedEffort: number;
   lastLit?: { id: string; sequence: number; kind?: 'growth' | 'duel'; count?: number };
   lastGrowth?: GrowthMarker;
+  recentClaims?: Record<string, number>;
   lastSeenGrowthSequence: number;
   selected: string;
   opponent: string;
@@ -104,18 +107,21 @@ export function applyPlanetGrowth(g: PlanetGame, announce = true): PlanetGame {
   }
   if (!announce || owners === credited.owners) return settled;
 
-  let count = 0;
-  let last: string | undefined;
+  const now = Date.now();
+  const recentClaims: Record<string, number> = {};
   for (const [dot, owner] of owners) {
-    if (owner === 'mine' && credited.owners.get(dot) !== 'mine') {
-      count++;
-      last = dot;
-    }
+    const acquiredAt = credited.owners.get(dot) === owner ? credited.recentClaims?.[dot] : now;
+    if (acquiredAt && acquiredAt > now - recentClaimWindow) recentClaims[dot] = acquiredAt;
   }
-  if (!last) return settled;
+  settled = { ...settled, recentClaims };
+
+  const heldByMe = (map: PlanetOwnerMap) => new Set([...map].filter(([, player]) => player === 'mine').map(([id]) => id));
+  const claim = growthClaim(heldByMe(credited.owners), heldByMe(owners), mineHomeDot);
+  if (!claim) return settled;
+  const count = claim.dots.length;
   return { ...settled,
-    lastGrowth: { id: last, sequence: (settled.lastGrowth?.sequence ?? 0) + count },
-    lastLit: { id: last, sequence: (settled.lastLit?.sequence ?? 0) + count, kind: 'growth', count } };
+    lastGrowth: { ...claim, sequence: (settled.lastGrowth?.sequence ?? 0) + count },
+    lastLit: { id: claim.id, sequence: (settled.lastLit?.sequence ?? 0) + count, kind: 'growth', count } };
 }
 
 export function stakesFor(g: PlanetGame, target: string): string[] {
@@ -205,7 +211,7 @@ export function move(g: PlanetGame, action: Move): PlanetGame {
     const to = won ? 'mine' : g.opponent;
     // Replayable bilateral transfers keep the won coordinate and its quota in agreement.
     const owners = new Map(g.owners).set(dot, to);
-    return applyPlanetGrowth({ ...g, owners, transfers: [...g.transfers, { from, to }], selected: dot,
+    return applyPlanetGrowth({ ...g, owners, recentClaims: { ...g.recentClaims, [dot]: Date.now() }, transfers: [...g.transfers, { from, to }], selected: dot,
       stage: 'result', notice: undefined,
       lastLit: won ? { id: dot, sequence: (g.lastLit?.sequence ?? 0) + 1, kind: 'duel', count: 1 } : g.lastLit });
   }

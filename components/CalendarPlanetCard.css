@@ -164,3 +164,7 @@ body:has(.calendar-planet-dialog[open]) { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .calendar-planet-rotor { transition: none; }
 }
+
+.calendar-planet-heading { padding-right: 145px; }
+.calendar-planet-open-label { right: 66px; }
+.calendar-planet-card { border-radius: 1.5rem; }

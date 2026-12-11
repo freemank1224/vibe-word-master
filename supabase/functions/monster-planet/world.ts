@@ -9,6 +9,7 @@ import type {
   CloudPlanetPlayer,
   CloudPlanetSnapshot,
   PlanetCommand,
+  PlanetTerritoryEvent,
 } from '../../../features/monster-planet/planetCloudTypes.ts';
 
 export interface WorldState {
@@ -51,6 +52,24 @@ export function updateWorld(
   }
   const oldOwners = new Map(state.owners);
   let owners = placePlanetTerritories(oldOwners, allocation.quotas, { prefer: reserved });
+  const territoryChanges: Omit<PlanetTerritoryEvent, 'id' | 'occurredAt'>[] = [];
+  const names = new Map(players.map(player => [player.id, player.name]));
+  function recordChanges(before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>, wager?: string) {
+    if (before === after) return;
+    for (const [dot, ownerId] of after) {
+      const previousOwnerId = before.get(dot);
+      if (previousOwnerId === ownerId) continue;
+      const ownerName = names.get(ownerId)!;
+      if (dot === wager && previousOwnerId) {
+        const holdings = (map: ReadonlyMap<string, string>) => [...map.values()].filter(id => id === previousOwnerId).length;
+        territoryChanges.push({ dot, ownerId, ownerName, cause: 'duel', previousOwnerId,
+          beforeCount: holdings(before), afterCount: holdings(after) });
+      } else {
+        territoryChanges.push({ dot, ownerId, ownerName, cause: 'growth' });
+      }
+    }
+  }
+  recordChanges(oldOwners, owners);
   const duels: CloudPlanetDuel[] = [];
   function archive(d: CloudPlanetDuel) {
     history[d.attacker] = d;
@@ -78,9 +97,12 @@ export function updateWorld(
           transfers.push({ from: attackWon ? d.defender : d.attacker, to: d.winner });
           // Transfer the exact agreed dot before reconciling the integer entitlements.
           const changed = new Map(owners);
-          changed.set(attackWon ? d.target : d.stake, d.winner);
+          const wager = attackWon ? d.target : d.stake;
+          changed.set(wager, d.winner);
           allocation = getPlanetAllocation(playerScores, transfers);
-          owners = placePlanetTerritories(changed, allocation.quotas, { prefer: reserved });
+          const settledOwners = placePlanetTerritories(changed, allocation.quotas, { prefer: reserved });
+          recordChanges(owners, settledOwners, wager);
+          owners = settledOwners;
         }
         archive(d);
         continue;
@@ -154,5 +176,5 @@ export function updateWorld(
       d.attackerScore !== state.duels[i].attackerScore ||
       d.defenderScore !== state.duels[i].defenderScore
     );
-  return { next, snapshot, changed };
+  return { next, snapshot, changed, territoryChanges };
 }

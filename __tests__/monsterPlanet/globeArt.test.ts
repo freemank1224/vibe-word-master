@@ -3,8 +3,11 @@ import { after, before, test } from 'node:test';
 import {
   cameraFrame,
   drawPlanet,
+  flyToDot,
   hitTest,
+  isRecentClaim,
   projectPlanetDot,
+  recentClaimWindow,
   type Camera,
   type DotRipple,
   type Frame,
@@ -75,6 +78,7 @@ function render(
   ripple?: DotRipple,
   strokes?: Circle[],
   labels?: string[],
+  recentClaims?: ReadonlyMap<string, number>,
 ): Surface {
   let pending: Circle | undefined;
   const w = mini ? 350 : 770,
@@ -117,8 +121,9 @@ function render(
       pending = { x, y, radius };
     },
     clip: noop,
-    stroke: () => {
-      if (pending) strokes?.push(pending);
+    stroke: (path?: RecordedPath) => {
+      if (path) strokes?.push(...path.circles);
+      else if (pending) strokes?.push(pending);
     },
     save: noop,
     restore: noop,
@@ -129,7 +134,7 @@ function render(
     strokeText: noop,
     fillText: (name: string) => labels?.push(name),
   };
-  drawPlanet(ctx as unknown as CanvasRenderingContext2D, w, h, frame, { mini, owners }, pulse, ripple);
+  drawPlanet(ctx as unknown as CanvasRenderingContext2D, w, h, frame, { mini, owners, recentClaims }, pulse, ripple);
   return surface;
 }
 
@@ -276,6 +281,13 @@ test('a tiny coastal dot is renderable, selectable and carries the same single s
   }
 });
 
+test('selects the visible colored core when it covers a neutral center near the horizon', () => {
+  const frame = cameraFrame(350, 250, { lon: 0, lat: 0, zoom: 1 }, true);
+  const neutral = projectPlanetDot('C35-2', frame)!;
+  assert.equal(hitTest(neutral.x, neutral.y, frame), 'C35-2');
+  assert.equal(hitTest(neutral.x, neutral.y, frame, new Map([['P12-048', 'rival']])), 'P12-048');
+});
+
 test('claim ripple follows its exact point and uses a static ring for reduced motion', () => {
   const marker = planetDots.get([...mineOnly.keys()][0])!;
   for (const mini of [true, false]) {
@@ -306,5 +318,40 @@ test('a home flag survives zero holdings and transfer of the point underneath it
     assert.ok(labels.includes('雾岬'));
     assert.equal(surface.get(dotKey(home.lon, home.lat))?.owner, owner);
     assert.equal(political.size, owner ? 1 : 0);
+  }
+});
+
+test('the unlock camera takes the short route across the date line and centers the exact claimed point', () => {
+  const dot = [...planetDots.values()].find(p => p.lon < -160)!;
+  const from = { lon: 178 + 720, lat: 33, zoom: 1.6 };
+  const midpoint = flyToDot(from, dot, .5);
+  assert.ok(midpoint.lon > from.lon && midpoint.lon - from.lon < 12);
+  for (const mini of [true, false]) {
+    const camera = { ...from, ...flyToDot(from, dot, 1) };
+    const frame = cameraFrame(810, 540, camera, mini);
+    const pin = projectPlanetDot(dot.id, frame)!;
+    assert.ok(Math.hypot(pin.x - frame.cx, pin.y - frame.cy) < 1e-8);
+    assert.ok(pin.z > .999999);
+  }
+});
+
+test('only occupied dots acquired within the rolling 24 hours carry the gold ring in both globes', () => {
+  const at = Date.now() - 1000;
+  assert.ok(isRecentClaim(at, at + recentClaimWindow - 1));
+  assert.equal(isRecentClaim(at, at + recentClaimWindow), false);
+  assert.equal(isRecentClaim(undefined, at), false);
+  const territory = [...mineOnly.keys()].find(id => id !== mineHomeDot)!;
+  const dot = planetDots.get(territory)!;
+  const camera = { lon: dot.lon, lat: dot.lat, zoom: 1 };
+  for (const mini of [true, false]) {
+    const ringCount = (timestamp: number, owned: boolean) => {
+      const rings: Circle[] = [];
+      const frame = cameraFrame(mini ? 350 : 770, mini ? 250 : 605, camera, mini);
+      render(owned ? mineOnly : new Map(), camera, mini, .5, undefined, rings, undefined, new Map([[dot.id, timestamp]]));
+      return rings.filter(r => Math.hypot(r.x - frame.cx, r.y - frame.cy) < 1e-8 && r.radius < 12).length;
+    };
+    assert.equal(ringCount(at, true), 1);
+    assert.equal(ringCount(at - recentClaimWindow, true), 0);
+    assert.equal(ringCount(at, false), 0);
   }
 });

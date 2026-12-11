@@ -1,7 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
-import { cameraFrame, drawPlanet, hitTest } from './planetGlobeArt';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
+import { cameraFrame, drawPlanet, flyToDot, hitTest, isRecentClaim, projectPlanetDot, recentClaimWindow } from './planetGlobeArt';
 import type { Camera, DotRipple } from './planetGlobeArt';
-import type { PlanetOwnerMap, PlanetDirectory } from './planetOwners';
+import { getPlanetOwner, initialPlanetOwners, type PlanetOwnerMap, type PlanetDirectory } from './planetOwners';
+import { PlanetOwnerProfile, type LoadPlanetProfile } from './PlanetOwnerProfile';
+import './planet-inspection.css';
+import { routeCameraDirection, claimArc, type ClaimMarker, type ClaimArc } from './planetConquest';
+import { radians } from './planetWorld';
 import { planetDots } from './planetDots';
 
 export interface PlanetGlobeProps {
@@ -16,8 +21,13 @@ export interface PlanetGlobeProps {
   stake?: string | null;
   target?: string | null;
   onPick?: (id: string) => void;
-  lastLit?: { id: string; sequence: number };
-  view?: { center?: string; zoom: number; reset: number };
+  profileStats?: LoadPlanetProfile;
+  practiceScores?: Readonly<Record<string, number>>;
+  challengeViewer?: string;
+  onProfileDismiss?: () => void;
+  recentClaims?: ReadonlyMap<string, number>;
+  lastLit?: ClaimMarker & { sequence: number };
+  view?: { center?: string; source?: string; zoom: number; reset: number };
   onZoomChange?: (zoom: number) => void;
   isZh?: boolean;
 }
@@ -32,6 +42,39 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
   const syncRef = useRef<() => void>(undefined);
   const mini = props.mini ?? false;
   const previewControl = props.previewControl;
+  const [overlay, setOverlay] = useState<HTMLElement | null>(null);
+  const [hover, setHover] = useState<{ id: string; x: number; y: number }>();
+  const [inspected, setInspected] = useState<{ id: string; owner: string }>();
+  const profileHost = useRef<HTMLDivElement>(null);
+  const owners = props.owners ?? initialPlanetOwners;
+  const profile = props.active !== false && inspected && owners.get(inspected.id) === inspected.owner
+    ? getPlanetOwner(inspected.owner, props.directory) : undefined;
+  const hoveredOwner = hover && owners.get(hover.id);
+  const tooltip = hoveredOwner && getPlanetOwner(hoveredOwner, props.directory);
+  function closeProfile() {
+    setInspected(undefined);
+    if (latest.current.onProfileDismiss) latest.current.onProfileDismiss();
+    else (previewControl?.current ?? canvasRef.current)?.focus({ preventScroll: true });
+  }
+  useEffect(() => {
+    if (!inspected) return;
+    if (!profile) { setInspected(undefined); return; }
+    function outside(e: PointerEvent) {
+      if (e.target instanceof Node && !profileHost.current?.contains(e.target)) setInspected(undefined);
+    }
+    function escape(e: KeyboardEvent) {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeProfile();
+    }
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('keydown', escape, true);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('keydown', escape, true);
+    };
+  }, [inspected, profile?.id, previewControl]);
 
   useLayoutEffect(() => {
     latest.current = props;
@@ -45,6 +88,8 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
 
     // The full-face preview button sits above its canvas and receives its gestures.
     const surface: HTMLElement = previewControl?.current ?? canvas;
+    const host = canvas.closest<HTMLElement>('.mp-atlas, .calendar-planet-back') ?? canvas.parentElement;
+    setOverlay(host);
     const idleCursor = surface.style.cursor;
     let discardPointerClick = false;
     const dragThreshold = mini ? 6 : 3;
@@ -66,8 +111,9 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
       velocityY = 0;
     let previousView: PlanetGlobeProps['view'];
     let previousLight: PlanetGlobeProps['lastLit'];
-    let flash: { id: string; started?: number } | undefined;
-    const flashDuration = 1150;
+    let flash: (ClaimMarker & { arcs: ClaimArc[]; duration: number; started?: number }) | undefined;
+    let flight: { from: Camera; dot: { lon: number; lat: number }; started?: number } | undefined;
+    let hoverId: string | null = null;
     let drag:
       | { id: number; x: number; y: number; lastX: number; lastY: number; lastTime: number; moved: boolean }
       | undefined;
@@ -109,7 +155,12 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
       if (!motion.matches) visibleTime += elapsed;
       lastFrame = now;
       const coast = !drag && !motion.matches && Math.hypot(velocityX, velocityY) > 0.28;
-      if (coast) {
+      if (flight) {
+        flight.started ??= now;
+        const fraction = motion.matches ? 1 : (now - flight.started) / 950;
+        Object.assign(camera, flyToDot(flight.from, flight.dot, fraction));
+        if (fraction >= 1) { flight = undefined; hold(); }
+      } else if (coast) {
         camera.lon += velocityX * dt;
         camera.lat = boundLatitude(camera.lat + velocityY * dt);
         const damping = Math.exp(-6.2 * dt);
@@ -117,7 +168,7 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
         velocityY *= damping;
       } else if (
         !drag && !motion.matches && now >= idleAfter &&
-        !(mini ? surface.matches(':hover, :focus-visible') : canvas.ownerDocument.activeElement === canvas)
+        !surface.matches(':hover, :focus-visible') && document.activeElement !== canvas
       ) {
         camera.lon += elapsed * idleDegreesPerSecond;
       }
@@ -125,18 +176,27 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const pulse = motion.matches ? 0.5 : 0.5 + 0.5 * Math.sin((visibleTime * 2 * Math.PI) / 3.3);
       let ripple: DotRipple | undefined;
-      if (flash) {
+      if (flash && !flight) {
         flash.started ??= now;
-        const progress = (now - flash.started) / flashDuration;
-        if (progress < 1) ripple = { id: flash.id, progress, still: motion.matches };
+        const progress = (now - flash.started) / flash.duration;
+        if (progress < 1) ripple = { ...flash, progress, still: motion.matches };
         else flash = undefined;
       }
       drawPlanet(ctx, width, height, frame, latest.current, pulse, ripple);
+      if (flight) { later(16); return; }
       if (ripple) {
-        later(motion.matches ? flashDuration * (1 - ripple.progress) + 1 : 20);
+        later(motion.matches ? flash!.duration * (1 - ripple.progress) + 1 : 20);
         return;
       }
       if (!motion.matches) later(coast || drag ? 24 : 42);
+      else if (latest.current.recentClaims?.size) {
+        const nowMs = Date.now();
+        let next = Infinity;
+        for (const at of latest.current.recentClaims.values()) {
+          if (isRecentClaim(at, nowMs)) next = Math.min(next, at + recentClaimWindow - nowMs);
+        }
+        if (Number.isFinite(next)) later(next + 1);
+      }
     }
     function resize() {
       const r = canvas.getBoundingClientRect();
@@ -155,29 +215,48 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
     function update() {
       const v = latest.current.view;
       const light = latest.current.lastLit;
-      if (light?.id !== previousLight?.id || light?.sequence !== previousLight?.sequence) {
+      const changedLight = light?.id !== previousLight?.id || light?.sequence !== previousLight?.sequence;
+      if (changedLight) {
         previousLight = light;
-        flash = light && planetDots.has(light.id) ? { id: light.id } : undefined;
+        if (light && planetDots.has(light.id)) {
+          const arcs = (light.routes ?? [light]).map(route => claimArc(route.source, route.id))
+            .filter((arc): arc is ClaimArc => !!arc);
+          flash = { ...light, arcs, duration: 2300 };
+          flight = { from: { ...camera }, dot: planetDots.get(light.id)! };
+          velocityX = velocityY = 0;
+          leave();
+          hold();
+        } else { flash = undefined; flight = undefined; }
       }
       if (v) {
         const reset = !previousView || v.reset !== previousView.reset;
-        if (reset || v.center !== previousView?.center) {
+        if ((reset || v.center !== previousView?.center || v.source !== previousView?.source) &&
+            !(changedLight && light && v.center === light.id)) {
           const p = v.center && planetDots.get(v.center);
+          flight = undefined;
+          leave();
           camera.lon = p ? p.lon : initialCamera.lon;
           camera.lat = p ? p.lat : initialCamera.lat;
+          const arc = p && claimArc(v.source, p.id);
+          if (arc) {
+            const direction = routeCameraDirection(arc);
+            camera.lon = Math.atan2(direction.x, direction.z) / radians;
+            camera.lat = Math.asin(Math.max(-1, Math.min(1, direction.y))) / radians;
+          }
           velocityX = 0;
           velocityY = 0;
           if (previousView) hold();
         }
-        if (reset || v.zoom !== previousView?.zoom) camera.zoom = boundZoom(v.zoom);
+        if (reset || v.zoom !== previousView?.zoom) { camera.zoom = boundZoom(v.zoom); leave(); }
       }
       previousView = v ? { ...v } : undefined;
       if (visible()) request();
-      else { lastFrame = 0; cancelDrag(); cancel(); }
+      else { lastFrame = 0; leave(); cancelDrag(); cancel(); }
     }
     function changeZoom(value: number) {
       const next = boundZoom(value);
       if (next === camera.zoom) return;
+      leave();
       camera.zoom = next;
       latest.current.onZoomChange?.(next);
       velocityX = 0;
@@ -185,15 +264,47 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
       hold();
       request();
     }
-    function pick(event: PointerEvent) {
+    function dotAt(event: PointerEvent) {
       const rect = canvas.getBoundingClientRect();
-      const id = hitTest(event.clientX - rect.left, event.clientY - rect.top, frame);
-      if (id) latest.current.onPick?.(id);
+      if (!rect.width || !rect.height) return null;
+      return hitTest((event.clientX - rect.left) * width / rect.width, (event.clientY - rect.top) * height / rect.height,
+        frame, latest.current.owners ?? initialPlanetOwners);
+    }
+    function inspect(id: string | null) {
+      if (!id) return false;
+      const owner = (latest.current.owners ?? initialPlanetOwners).get(id);
+      if (!owner) {
+        if (!mini) latest.current.onPick?.(id);
+        return false;
+      }
+      leave();
+      setInspected({ id, owner });
+      return true;
+    }
+    function leave() {
+      if (hoverId) setHover(undefined);
+      hoverId = null;
+      if (!drag) surface.style.cursor = idleCursor;
+    }
+    function preview(id: string | null) {
+      if (!id || !host || !(latest.current.owners ?? initialPlanetOwners).has(id)) { leave(); return; }
+      const projected = projectPlanetDot(id, frame);
+      if (!projected || projected.z <= 0) { leave(); return; }
+      const bounds = host.getBoundingClientRect(), rect = canvas.getBoundingClientRect();
+      if (!bounds.width || !bounds.height) return;
+      const x = (rect.left - bounds.left + projected.x * rect.width / width) * host.clientWidth / bounds.width;
+      const y = (rect.top - bounds.top + projected.y * rect.height / height) * host.clientHeight / bounds.height;
+      // Reserve half the maximum label width at each edge, and put the label below polar dots.
+      const gutter = Math.min(82, host.clientWidth / 2);
+      hoverId = id;
+      setHover({ id, x: Math.min(host.clientWidth - gutter, Math.max(gutter, x)), y: y < 38 ? y + 38 : y - 8 });
+      surface.style.cursor = 'pointer';
     }
     function start(event: PointerEvent) {
       if (event.button !== 0 || drag || latest.current.active === false) return;
       discardPointerClick = false;
       if (mini && event.pointerType === 'touch') return;
+      leave();
       drag = {
         id: event.pointerId,
         x: event.clientX,
@@ -212,13 +323,21 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
       surface.style.cursor = 'grabbing';
     }
     function move(event: PointerEvent) {
-      if (!drag || drag.id !== event.pointerId) return;
+      if (!drag) {
+        if (event.pointerType === 'touch' || !visible() || flight) return;
+        velocityX = velocityY = 0;
+        const id = dotAt(event);
+        if (hoverId !== id) preview(id);
+        return;
+      }
+      if (drag.id !== event.pointerId) return;
       if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < dragThreshold) return;
       const now = performance.now();
       const dt = Math.max(0.012, (now - drag.lastTime) / 1000);
       const dx = (-(event.clientX - drag.lastX) * 83) / frame.radius,
         dy = ((event.clientY - drag.lastY) * 74) / frame.radius;
       camera.lon += dx;
+      flight = undefined;
       camera.lat = boundLatitude(camera.lat + dy);
       velocityX = Math.max(-100, Math.min(100, dx / dt));
       velocityY = Math.max(-80, Math.min(80, dy / dt));
@@ -250,7 +369,10 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
       if (performance.now() - drag.lastTime > 80) velocityX = velocityY = 0;
       discardPointerClick = !clicked;
       releaseDrag();
-      if (clicked && !mini) pick(event);
+      if (clicked) {
+        const inspected = inspect(dotAt(event));
+        if (mini && inspected) discardPointerClick = true;
+      }
       request();
     }
     function filterPreviewClick(event: MouseEvent) {
@@ -268,20 +390,24 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
     }
     function key(event: KeyboardEvent) {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
-      if (mini && !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home'].includes(event.key)) return;
-      if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', '+', '=', '-', 'Enter', ' '].includes(event.key))
+      if (mini && !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'i', 'I'].includes(event.key)) return;
+      if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', '+', '=', '-', 'Enter', ' ', 'i', 'I'].includes(event.key))
         return;
       event.preventDefault();
       hold();
+      leave();
+      flight = undefined;
       velocityX = 0;
       velocityY = 0;
       switch (event.key) {
         case 'Enter':
+        case 'i':
+        case 'I':
         case ' ': {
           if (event.repeat) return;
           const targetFrame = cameraFrame(width, height, camera, mini);
-          const id = hitTest(targetFrame.cx, targetFrame.cy, targetFrame);
-          if (id) latest.current.onPick?.(id);
+          const id = hitTest(targetFrame.cx, targetFrame.cy, targetFrame, latest.current.owners ?? initialPlanetOwners);
+          inspect(id);
           break;
         }
         case 'ArrowLeft':
@@ -311,7 +437,7 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
     function resume() {
       lastFrame = 0;
       if (visible()) request();
-      else { cancelDrag(); cancel(); }
+      else { leave(); cancelDrag(); cancel(); }
     }
     const observer = new ResizeObserver(resize);
     observer.observe(canvas);
@@ -324,6 +450,7 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
     document.addEventListener('visibilitychange', resume);
     surface.addEventListener('pointerdown', start);
     surface.addEventListener('pointermove', move);
+    surface.addEventListener('pointerleave', leave);
     surface.addEventListener('pointerup', end);
     surface.addEventListener('pointercancel', end);
     surface.addEventListener('lostpointercapture', end);
@@ -344,6 +471,7 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
       document.removeEventListener('visibilitychange', resume);
       surface.removeEventListener('pointerdown', start);
       surface.removeEventListener('pointermove', move);
+      surface.removeEventListener('pointerleave', leave);
       surface.removeEventListener('pointerup', end);
       surface.removeEventListener('pointercancel', end);
       canvas.removeEventListener('wheel', wheel);
@@ -355,7 +483,7 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
     };
   }, [mini, previewControl]);
 
-  return (
+  return <>
     <canvas
       ref={canvasRef}
       className="monster-planet-globe"
@@ -365,8 +493,8 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
         mini
           ? undefined
           : props.isZh === false
-            ? 'Planet map. Drag or use arrow keys to rotate, plus and minus to zoom. Press Enter on a rival’s dot at the center to challenge them.'
-            : '三维点阵星球。拖动或用方向键旋转，使用加减键缩放。将对手领点移到中心，按 Enter 发起挑战。'
+            ? 'Planet map. Drag or use arrow keys to rotate, plus and minus to zoom. Click an occupied dot or center it and press Enter to inspect the owner.'
+            : '三维点阵星球。拖动或用方向键旋转，加减键缩放。点击彩色领点，或将其移到中心并按 Enter 查看领主。'
       }
       style={{
         display: 'block',
@@ -379,5 +507,16 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
         cursor: mini ? 'inherit' : 'grab',
       }}
     />
-  );
+    {overlay && props.active !== false && createPortal(<>
+      {!profile && tooltip && hover && <div className="mp-land-tooltip" role="tooltip"
+        style={{ left: hover.x, top: hover.y, '--mp-owner-color': tooltip.color } as CSSProperties}>
+        <i aria-hidden="true" /><span>{props.isZh === false ? tooltip.nameEn : tooltip.nameZh}</span></div>}
+      {profile && inspected && <div ref={profileHost} className="mp-owner-profile-host"><PlanetOwnerProfile key={inspected.id + '/' + profile.id}
+        owner={profile} dot={inspected.id} mini={mini} holdings={[...owners.values()].filter(id => id === profile.id).length}
+        isZh={props.isZh !== false} acquiredAt={props.recentClaims?.get(inspected.id)} loadStats={props.profileStats}
+        learningScore={props.practiceScores?.[profile.id]}
+        onClose={closeProfile} onChallenge={props.challengeViewer && profile.id !== props.challengeViewer && props.onPick
+          ? () => { setInspected(undefined); props.onPick?.(inspected.id); } : undefined} /></div>}
+    </>, overlay)}
+  </>;
 }

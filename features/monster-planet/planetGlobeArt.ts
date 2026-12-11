@@ -1,3 +1,5 @@
+import { alongClaimArc, type ClaimArc, type ClaimMarker } from './planetConquest.ts';
+import { recentClaimWindow } from './planetClaimHistory.ts';
 import { radians } from './planetWorld.ts';
 import { dotSpacingDegrees, planetDots } from './planetDots.ts';
 import { getPlanetOwner, initialPlanetOwners, type PlanetOwnerMap, type PlanetDirectory } from './planetOwners.ts';
@@ -7,8 +9,8 @@ export interface Camera {
   lat: number;
   zoom: number;
 }
-export interface DotRipple {
-  id: string;
+export interface DotRipple extends ClaimMarker {
+  arcs?: readonly ClaimArc[];
   progress: number;
   still: boolean;
 }
@@ -58,10 +60,13 @@ export function projectPlanetDot(id: string, frame: Frame) {
   return { x: frame.cx + p.x * frame.radius, y: frame.cy - p.y * frame.radius, z: p.z };
 }
 
-export function hitTest(x: number, y: number, frame: Frame): string | null {
+export function hitTest(x: number, y: number, frame: Frame, owners?: PlanetOwnerMap): string | null {
   if ((x - frame.cx) ** 2 + (y - frame.cy) ** 2 > frame.radius ** 2) return null;
   // Slightly larger than the painted core for mouse input; open water stays unselectable.
   const tolerance = Math.min(7, Math.max(2.5, frame.radius * dotSpacingDegrees * radians * 0.4));
+  // At the limb several dots overlap. Occupied cores paint above neutral cores.
+  const coreRadius = Math.max(0.8, Math.min(5.1, frame.radius * dotSpacingDegrees * radians * 0.21));
+  let occupiedCore: string | null = null, occupiedDistance = coreRadius ** 2;
   let best: string | null = null,
     distance = tolerance ** 2,
     depth = -1;
@@ -69,13 +74,30 @@ export function hitTest(x: number, y: number, frame: Frame): string | null {
     const p = projected(dot.x, dot.y, dot.z, frame);
     if (p.z <= 0) continue;
     const d = (frame.cx + p.x * frame.radius - x) ** 2 + (frame.cy - p.y * frame.radius - y) ** 2;
+    if (d <= occupiedDistance && owners?.has(dot.id)) {
+      occupiedCore = dot.id;
+      occupiedDistance = d;
+    }
     if (d < distance || (d === distance && p.z > depth)) {
       best = dot.id;
       distance = d;
       depth = p.z;
     }
   }
-  return best;
+  return occupiedCore ?? best;
+}
+
+export { recentClaimWindow };
+export function isRecentClaim(acquiredAt: number | undefined, now: number) {
+  return acquiredAt !== undefined && acquiredAt <= now && now - acquiredAt < recentClaimWindow;
+}
+
+/** Take the short way around the date line and finish on the exact target meridian. */
+export function flyToDot(from: Camera, dot: { lon: number; lat: number }, fraction: number) {
+  const t = Math.max(0, Math.min(1, fraction));
+  const eased = t * t * (3 - 2 * t);
+  const longitude = ((dot.lon - from.lon) % 360 + 540) % 360 - 180;
+  return { lon: from.lon + longitude * eased, lat: from.lat + (dot.lat - from.lat) * eased };
 }
 
 const shades = 28;
@@ -257,6 +279,7 @@ export function drawPlanet(
     selected,
     stake,
     target,
+    recentClaims,
     isZh = true,
   }: {
     mini?: boolean;
@@ -266,6 +289,7 @@ export function drawPlanet(
     selected?: string | null;
     stake?: string | null;
     target?: string | null;
+    recentClaims?: ReadonlyMap<string, number>;
     isZh?: boolean;
   },
   pulse = 0.5,
@@ -276,6 +300,9 @@ export function drawPlanet(
     occupied = new Map<string, Path2D>(),
     halos = new Map<string, Path2D>();
   const breath = clamp(pulse);
+  const now = Date.now();
+  const newTerritories = new Path2D();
+  let hasRecent = false;
   const coreBrightness = 0.64 + 0.36 * breath;
   const ownStyles = new Map<string, { color: string; ink: string }>();
   for (const id of new Set(owners.values())) {
@@ -296,6 +323,12 @@ export function drawPlanet(
       // Keep every front-facing territory dot opaque, including at the limb and at the pulse minimum.
       circle(occupied, style.ink, x, y, size);
       circle(halos, style.color, x, y, size * 1.72);
+      if (isRecentClaim(recentClaims?.get(dot.id), now)) {
+        const ring = size + (mini ? 1.35 : 1.9);
+        newTerritories.moveTo(x + ring, y);
+        newTerritories.arc(x, y, ring, 0, 2 * Math.PI);
+        hasRecent = true;
+      }
       continue;
     }
     const light = Math.max(0, -p.x * 0.49 + p.y * 0.55 + p.z * 0.68);
@@ -325,21 +358,69 @@ export function drawPlanet(
     ctx.fillStyle = ink;
     ctx.fill(path);
   }
+  if (hasRecent) {
+    ctx.strokeStyle = '#ffe39b';
+    ctx.lineWidth = mini ? 1 : 1.35;
+    ctx.stroke(newTerritories);
+  }
   if (ripple) {
-    const pos = projectPlanetDot(ripple.id, f);
-    if (pos && pos.z > 0) {
-      const phase = clamp(ripple.progress);
-      ctx.globalAlpha = ripple.still ? 0.95 : 1 - phase;
-      ctx.lineWidth = ripple.still ? 1.6 : 2 - phase;
-      ctx.strokeStyle = getPlanetOwner(owners.get(ripple.id) ?? 'mine', directory).color;
+    const phase = clamp(ripple.progress);
+    const owner = ripple.owner ?? owners.get(ripple.id);
+    const color = getPlanetOwner(owner ?? 'mine', directory).color;
+    const arcs = ripple.arcs ?? [];
+    for (const arc of arcs) {
+      // Sample the great circle in world coordinates; never draw through the far hemisphere.
+      const travel = ripple.still ? 1 : 1 - (1 - clamp(phase / 0.66)) ** 2;
+      const steps = Math.max(2, Math.ceil(arc.angle * 24 * travel));
       ctx.beginPath();
-      ctx.arc(
-        pos.x,
-        pos.y,
-        ripple.still ? size + 3 : size + 2 + (1 - (1 - phase) ** 2) * Math.max(10, size * 5),
-        0,
-        2 * Math.PI,
-      );
+      let previousVisible = false;
+      for (let n = 0; n <= steps; n++) {
+        const v = alongClaimArc(arc, travel * n / steps);
+        const p = projected(v.x, v.y, v.z, f);
+        if (p.z >= -1e-8) {
+          const x = f.cx + p.x * f.radius, y = f.cy - p.y * f.radius;
+          if (previousVisible) ctx.lineTo(x, y);
+          else ctx.moveTo(x, y);
+        }
+        previousVisible = p.z >= -1e-8;
+      }
+      ctx.globalAlpha = ripple.still ? 0.8 : clamp((1 - phase) / 0.26);
+      ctx.strokeStyle = color;
+      ctx.lineCap = 'round';
+      ctx.lineWidth = mini ? 1.4 : 2.2;
+      ctx.stroke();
+      const tip = alongClaimArc(arc, travel);
+      const p = projected(tip.x, tip.y, tip.z, f);
+      if (p.z >= -1e-8 && !ripple.still && travel < 1) {
+        ctx.beginPath();
+        ctx.fillStyle = color;
+        ctx.arc(f.cx + p.x * f.radius, f.cy - p.y * f.radius, size + 1.3, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+    }
+    const impact = arcs.length ? clamp((phase - 0.52) / 0.48) : phase;
+    ctx.globalAlpha = ripple.still ? 0.95 : (1 - impact) * (arcs.length && phase < 0.52 ? 0.36 : 1);
+    ctx.lineWidth = ripple.still ? 1.6 : 2 - impact;
+    ctx.strokeStyle = color;
+    const radius = ripple.still ? size + 3 : size + 2 + (1 - (1 - impact) ** 2) * Math.max(10, size * 5);
+    ctx.beginPath();
+    for (const id of ripple.dots ?? [ripple.id]) {
+      const pos = projectPlanetDot(id, f);
+      if (!pos || pos.z <= 0 || (owner && !ripple.historical && owners.get(id) !== owner)) continue;
+      ctx.moveTo(pos.x + radius, pos.y);
+      ctx.arc(pos.x, pos.y, radius, 0, Math.PI * 2);
+    }
+    ctx.stroke();
+    const pin = projectPlanetDot(ripple.id, f);
+    if (pin && pin.z > 0 && (!owner || ripple.historical || owners.get(ripple.id) === owner)) {
+      // Three soft beacons overlay the expanding wave while retaining the owner's core color.
+      const intensity = ripple.still ? 1 : (0.48 + 0.52 * Math.cos(phase * Math.PI * 6)) ** 2;
+      ctx.globalAlpha = (ripple.still ? 1 : clamp((1 - phase) / 0.16)) * (0.45 + 0.55 * intensity);
+      ctx.strokeStyle = '#ffe39b';
+      ctx.lineWidth = mini ? 1.5 : 2;
+      const beacon = size + (mini ? 3 : 5) + 2 * intensity;
+      ctx.beginPath();
+      ctx.arc(pin.x, pin.y, beacon, 0, 2 * Math.PI);
       ctx.stroke();
     }
   }
