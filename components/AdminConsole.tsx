@@ -1,6 +1,8 @@
 import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { adminService, type AdminStats } from '../services/adminService';
 import { AISettings, AEServiceProvider, AITask } from '../services/ai/settings';
+import { useLanguage } from '../contexts/LanguageContext';
+import { AdminRegistrationPanel } from './AdminRegistrationPanel';
 import { HoverTranslationText } from './HoverTranslationText';
 import { ImageBackfillPanel } from './ImageBackfillPanel';
 
@@ -78,6 +80,13 @@ const TAB_BUTTON_STYLE = (active: boolean): React.CSSProperties => ({
   flex: 1,
 });
 
+const ADMIN_TABS = [
+  ['dashboard', '概览', 'Overview'],
+  ['registrations', '注册用户', 'Registered users'],
+  ['text', '普通文本', 'Text settings'],
+] as const;
+type AdminTab = typeof ADMIN_TABS[number][0];
+
 const formatBytes = (bytes: number): string => {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -154,7 +163,8 @@ const AdminPanelLock: React.FC<{ onUnlocked: () => void }> = ({ onUnlocked }) =>
 };
 
 export const AdminConsole: React.FC<{ onClose: () => void, onDataChange?: () => void }> = ({ onClose, onDataChange }) => {
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'text'>('dashboard');
+  const { isZh } = useLanguage();
+  const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [unlocked, setUnlocked] = useState<boolean>(() => {
     try { return sessionStorage.getItem(SESSION_UNLOCK_KEY) === 'true'; } catch { return false; }
   });
@@ -192,6 +202,22 @@ export const AdminConsole: React.FC<{ onClose: () => void, onDataChange?: () => 
     }
   };
 
+  const moveTab = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const current = ADMIN_TABS.findIndex(([tab]) => tab === activeTab);
+    const last = ADMIN_TABS.length - 1;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowLeft': next = current === 0 ? last : current - 1; break;
+      case 'ArrowRight': next = current === last ? 0 : current + 1; break;
+      case 'Home': next = 0; break;
+      case 'End': next = last; break;
+      default: return;
+    }
+    event.preventDefault();
+    setActiveTab(ADMIN_TABS[next][0]);
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="tab"]')[next]?.focus();
+  };
+
   return (
     <div style={PANEL_STYLE}>
       <div style={HEADER_STYLE}>
@@ -203,12 +229,25 @@ export const AdminConsole: React.FC<{ onClose: () => void, onDataChange?: () => 
         <AdminPanelLock onUnlocked={() => setUnlocked(true)} />
       ) : (
         <>
-      <div style={{ display: 'flex', borderBottom: '1px solid #333' }}>
-        <button style={TAB_BUTTON_STYLE(activeTab === 'dashboard')} onClick={() => setActiveTab('dashboard')}>概览</button>
-        <button style={TAB_BUTTON_STYLE(activeTab === 'text')} onClick={() => setActiveTab('text')}>普通文本</button>
+      <div role="tablist" aria-label={isZh ? '管理员控制台' : 'Admin console'} onKeyDown={moveTab} style={{ display: 'flex', borderBottom: '1px solid #333' }}>
+        {ADMIN_TABS.map(([tab, zh, en]) => (
+          <button
+            key={tab}
+            id={`admin-tab-${tab}`}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab}
+            aria-controls="admin-console-content"
+            tabIndex={activeTab === tab ? 0 : -1}
+            style={TAB_BUTTON_STYLE(activeTab === tab)}
+            onClick={() => setActiveTab(tab)}
+          >
+            {isZh ? zh : en}
+          </button>
+        ))}
       </div>
 
-      <div style={CONTENT_STYLE}>
+      <div id="admin-console-content" role="tabpanel" aria-labelledby={`admin-tab-${activeTab}`} style={CONTENT_STYLE}>
         {activeTab === 'dashboard' && (
           <>
             <ImageBackfillPanel onSettled={loadStats} />
@@ -227,7 +266,7 @@ export const AdminConsole: React.FC<{ onClose: () => void, onDataChange?: () => 
               </div>
               <div style={{ background: '#252525', padding: '10px', borderRadius: '8px' }}>
                 <div style={{ fontSize: '12px', color: '#888' }}><HoverTranslationText text="Registered Users" translation="注册总人数" /></div>
-                <div style={{ fontSize: '24px' }}>{stats?.totalUsers || 0}</div>
+                <div style={{ fontSize: '24px' }}>{stats?.totalUsers?.toLocaleString(isZh ? 'zh-CN' : 'en-US') ?? '—'}</div>
               </div>
               <div style={{ background: '#252525', padding: '10px', borderRadius: '8px' }}>
                 <div style={{ fontSize: '12px', color: '#888' }}><HoverTranslationText text="Image Storage" translation="图片存储占用（vocab-images 存储桶实际占用）" /></div>
@@ -240,8 +279,8 @@ export const AdminConsole: React.FC<{ onClose: () => void, onDataChange?: () => 
 
             <div style={{ background: '#202020', border: '1px solid #333', borderRadius: '8px', padding: '10px 12px', marginBottom: '16px', fontSize: '12px', color: '#bdbdbd', lineHeight: 1.6 }}>
               <HoverTranslationText
-                text="Dashboard metrics are calculated from the active deduplicated global word set. Words no longer referenced by any user are removed from the shared pronunciation and meaning libraries."
-                translation="以上统计均以活跃去重总词库为基准。只要某个单词不再被任何用户引用，它就会从共享语音库和中文释义库中自动移除。"
+                text="Word coverage is calculated from the active deduplicated global word set. Words no longer referenced by any user are removed from the shared pronunciation and meaning libraries."
+                translation="词库覆盖率以活跃去重总词库为基准。只要某个单词不再被任何用户引用，它就会从共享语音库和中文释义库中自动移除。"
               />
             </div>
 
@@ -263,6 +302,7 @@ export const AdminConsole: React.FC<{ onClose: () => void, onDataChange?: () => 
           </>
         )}
 
+        {activeTab === 'registrations' && <AdminRegistrationPanel />}
         {activeTab === 'text' && <TaskSettingsPanel task="TEXT" title="普通文本思考配置" onLog={addLog} />}
       </div>
         </>

@@ -68,100 +68,8 @@ const getImageStorageStats = async (): Promise<{
   };
 };
 
-const countActiveUsers = async (): Promise<number> => {
-  const pageSize = 1000;
-  const userIds = new Set<string>();
-
-  let page = 0;
-  let hasMore = true;
-
-  while (hasMore) {
-    const from = page * pageSize;
-    const to = from + pageSize - 1;
-
-    const { data, error } = await supabase
-      .from('words')
-      .select('user_id,deleted')
-      .or('deleted.eq.false,deleted.is.null')
-      .range(from, to);
-
-    if (error) {
-      throw new Error(`Failed loading users from words page ${page}: ${error.message}`);
-    }
-
-    if (!data || data.length === 0) {
-      hasMore = false;
-      break;
-    }
-
-    for (const row of data as Array<{ user_id?: string | null }>) {
-      const userId = (row.user_id || '').trim();
-      if (userId) {
-        userIds.add(userId);
-      }
-    }
-
-    hasMore = data.length === pageSize;
-    page += 1;
-  }
-
-  if (userIds.size > 0) {
-    return userIds.size;
-  }
-
-  page = 0;
-  hasMore = true;
-
-  while (hasMore) {
-    const from = page * pageSize;
-    const to = from + pageSize - 1;
-
-    const { data, error } = await supabase
-      .from('sessions')
-      .select('user_id,deleted')
-      .or('deleted.eq.false,deleted.is.null')
-      .range(from, to);
-
-    if (error) {
-      throw new Error(`Failed loading users from sessions page ${page}: ${error.message}`);
-    }
-
-    if (!data || data.length === 0) {
-      hasMore = false;
-      break;
-    }
-
-    for (const row of data as Array<{ user_id?: string | null }>) {
-      const userId = (row.user_id || '').trim();
-      if (userId) {
-        userIds.add(userId);
-      }
-    }
-
-    hasMore = data.length === pageSize;
-    page += 1;
-  }
-
-  return userIds.size;
-};
-
-const countUsers = async (): Promise<number> => {
-  try {
-    const { count, error } = await supabase
-      .schema('auth')
-      .from('users')
-      .select('id', { count: 'exact', head: true });
-
-    if (error) {
-      throw new Error(error.message);
-    }
-
-    return Number(count || 0);
-  } catch (error) {
-    console.warn('[admin-console] countUsers fallback to active users:', error instanceof Error ? error.message : error);
-    return await countActiveUsers();
-  }
-};
+const getRegistrationStats = (days: number) =>
+  supabase.rpc('admin_registration_stats', { p_days: days });
 
 const getGlobalStats = async () => {
   const pageSize = 1000;
@@ -176,8 +84,9 @@ const getGlobalStats = async () => {
 
     const { data, error } = await supabase
       .from('words')
-      .select('text,language,image_path,deleted')
+      .select('text,language,image_path,image_asset:image_assets!words_image_asset_id_fkey(status,public_url)')
       .or('deleted.eq.false,deleted.is.null')
+      .order('id')
       .range(from, to);
 
     if (error) {
@@ -189,13 +98,19 @@ const getGlobalStats = async () => {
       break;
     }
 
-    for (const row of data as Array<{ text: string; language?: string | null; image_path?: string | null }>) {
+    const rows = data as unknown as Array<{
+      text: string;
+      language: string | null;
+      image_path: string | null;
+      image_asset: { status: string; public_url: string | null } | null;
+    }>;
+    for (const row of rows) {
       const text = (row.text || '').trim();
       if (!text) continue;
 
       const language = (row.language || 'en').trim();
       const key = `${normalizeWord(text)}::${language}`;
-      const hasImage = !!row.image_path;
+      const hasImage = !!(row.image_path || (row.image_asset?.status === 'ready' && row.image_asset.public_url));
       const existing = uniqueWords.get(key);
 
       if (!existing) {
@@ -251,7 +166,11 @@ const getGlobalStats = async () => {
     page += 1;
   }
 
-  const totalUsers = await countUsers();
+  const { data: registration, error: registrationError } = await getRegistrationStats(1);
+  if (registrationError) {
+    console.warn('[admin-console] Registered user count unavailable', registrationError.code);
+  }
+  const totalUsers = typeof registration?.total === 'number' ? registration.total : null;
   const imageStorage = await getImageStorageStats();
 
   return {
@@ -315,6 +234,31 @@ serve(async (req) => {
 
     const payload = await req.json().catch(() => ({}));
     const action = typeof payload?.action === 'string' ? payload.action : 'stats';
+
+    if (action === 'registration_stats') {
+      const days = payload.days ?? 30;
+      if (days !== 30 && days !== 90 && days !== 365) {
+        return Response.json({ ok: false, error: 'Invalid registration period' }, { status: 400, headers: corsHeaders });
+      }
+
+      const { data: registration, error } = await getRegistrationStats(days);
+      if (error || !registration) {
+        console.error('[admin-console] Registration stats unavailable', error?.code);
+        return Response.json({ ok: false, error: 'Registration statistics are unavailable' }, { status: 500, headers: corsHeaders });
+      }
+      return Response.json({ ok: true, registration }, { headers: { ...corsHeaders, 'Cache-Control': 'no-store' } });
+    }
+
+    if (action === 'image_backfill_status' || action === 'image_backfill_start' || action === 'image_backfill_stop') {
+      const { data: imageBackfill, error } = action === 'image_backfill_status'
+        ? await supabase.rpc('image_backfill_status')
+        : await supabase.rpc('image_backfill_set_running', { p_running: action === 'image_backfill_start' });
+      if (error) {
+        console.error('[admin-console] Image backfill control failed', error.code);
+        return Response.json({ ok: false, error: 'Image backfill is unavailable' }, { status: 500, headers: corsHeaders });
+      }
+      return Response.json({ ok: true, imageBackfill }, { headers: corsHeaders });
+    }
 
     if (action !== 'stats') {
       return new Response(JSON.stringify({ ok: false, error: `Unsupported action: ${action}` }), {

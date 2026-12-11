@@ -12,7 +12,7 @@ export interface AdminStats {
   imageCoverageRate: number;
   wordsWithPronunciations: number;
   pronunciationCoverageRate: number;
-  totalUsers: number;
+  totalUsers: number | null;
   imageStorageBytes: number;
   imageObjectCount: number;
   averageImageBytes: number;
@@ -24,6 +24,22 @@ export interface ImageBackfillBatch {
   estimatedCost: number;
   unpriced: number;
   completedAt: string;
+}
+
+export type RegistrationPeriod = 30 | 90 | 365;
+
+export interface RegistrationDay {
+  day: string;
+  added: number;
+  removed: number;
+  total: number;
+}
+
+export interface RegistrationStats {
+  total: number;
+  asOf: string;
+  trackingSince: string;
+  history: RegistrationDay[];
 }
 
 export interface ImageBackfillStatus {
@@ -108,7 +124,8 @@ class AdminService {
    */
   private async _invokeFn(
     fnName: string,
-    body: Record<string, unknown>
+    body: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<any> {
     const getAccessToken = async (): Promise<string> => {
       const { data: sessionData } = await supabase.auth.getSession();
@@ -126,6 +143,7 @@ class AdminService {
       const accessToken = await getAccessToken();
       return supabase.functions.invoke(fnName, {
         body,
+        signal,
         headers: {
           Authorization: `Bearer ${accessToken}`,
         },
@@ -135,7 +153,7 @@ class AdminService {
     let { data, error } = await invoke();
     let status = (error as any)?.status ?? (error as any)?.context?.status;
 
-    if (error && status === 401) {
+    if (error && status === 401 && !signal?.aborted) {
       await supabase.auth.refreshSession();
       const retry = await invoke();
       data = retry.data;
@@ -573,7 +591,7 @@ class AdminService {
         imageCoverageRate: Number(stats.imageCoverageRate || 0),
         wordsWithPronunciations: Number(stats.wordsWithPronunciations || 0),
         pronunciationCoverageRate: Number(stats.pronunciationCoverageRate || 0),
-        totalUsers: Number(stats.totalUsers || 0),
+        totalUsers: typeof stats.totalUsers === 'number' ? stats.totalUsers : null,
         imageStorageBytes: Number(stats.imageStorageBytes || 0),
         imageObjectCount: Number(stats.imageObjectCount || 0),
         averageImageBytes: Number(stats.averageImageBytes || 0),
@@ -589,7 +607,7 @@ class AdminService {
           imageCoverageRate: 0,
           wordsWithPronunciations: fallback.wordsWithPronunciations,
           pronunciationCoverageRate: fallback.pronunciationCoverageRate,
-          totalUsers: 0,
+          totalUsers: null,
           imageStorageBytes: 0,
           imageObjectCount: 0,
           averageImageBytes: 0,
@@ -602,13 +620,26 @@ class AdminService {
           imageCoverageRate: 0,
           wordsWithPronunciations: 0,
           pronunciationCoverageRate: 0,
-          totalUsers: 0,
+          totalUsers: null,
           imageStorageBytes: 0,
           imageObjectCount: 0,
           averageImageBytes: 0,
         };
       }
     }
+  }
+
+  async getRegistrationStats(days: RegistrationPeriod, signal: AbortSignal): Promise<RegistrationStats> {
+    const data = await this._invokeFn('admin-console', { action: 'registration_stats', days }, signal);
+    const registration = data?.registration as RegistrationStats | undefined;
+    if (
+      data?.ok !== true || !registration || !Number.isSafeInteger(registration.total)
+      || !Array.isArray(registration.history) || registration.history.length !== days
+      || !Number.isFinite(Date.parse(registration.asOf)) || !Number.isFinite(Date.parse(registration.trackingSince))
+    ) {
+      throw new Error('Registration statistics are unavailable');
+    }
+    return registration;
   }
 
   async imageBackfill(action: 'status' | 'start' | 'stop' = 'status'): Promise<ImageBackfillStatus> {
