@@ -1,6 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createEdgeSpellingCheck } from '../spellingEdge.ts';
+import { checkRemoteSpelling, createEdgeSpellingCheck } from '../spellingEdge.ts';
+
+test('a local miss needs a confirmed remote verdict or manual confirmation', async () => {
+  const unchecked = { isValid: false, serviceError: true };
+  assert.deepEqual(await checkRemoteSpelling(async () => null), unchecked);
+  assert.deepEqual(await checkRemoteSpelling(async () => { throw new Error('offline'); }), unchecked);
+  assert.deepEqual(await checkRemoteSpelling(async () => ({ isValid: true, serviceError: true })), unchecked);
+  assert.deepEqual(await checkRemoteSpelling(async () => ({ isValid: 'false' as unknown as boolean })), unchecked);
+  assert.equal((await checkRemoteSpelling(async () => ({ isValid: true }))).isValid, true);
+  const correction = { isValid: false, suggestion: 'quartz' };
+  assert.deepEqual(await checkRemoteSpelling(async () => correction), correction);
+});
 
 test('coalesces concurrent checks and caches only verdicts for the same spelling and case', async () => {
   const requested: string[] = [];
@@ -38,7 +49,7 @@ test('spelling deadline aborts the underlying request and permits a fresh retry'
     pending = signal;
     return new Promise<never>(() => {});
   }, 20);
-  assert.equal(await check('speling'), null);
+  assert.deepEqual(await checkRemoteSpelling(() => check('speling')), { isValid: false, serviceError: true });
   assert.equal(pending?.aborted, true);
   assert.equal((await check('speling'))?.isValid, false);
 });

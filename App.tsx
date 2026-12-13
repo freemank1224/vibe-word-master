@@ -5097,24 +5097,24 @@ const InputMode: React.FC<{
             <div className="bg-light-charcoal border-2 border-electric-purple text-white px-8 py-6 rounded-2xl flex flex-col items-center gap-4 shadow-[0_0_40px_rgba(147,51,234,0.3)] w-full text-center">
                <div className="flex items-center gap-3 text-electric-purple mb-1">
                   <span className="material-symbols-outlined text-3xl">cloud_off</span>
-                  <span className="font-headline text-xl uppercase tracking-widest"><HoverTranslationText text="Neural Link Offline" translation="神经连接离线" /></span>
+                  <span className="font-headline text-xl uppercase tracking-widest">{tr('Spelling not checked', '拼写尚未核验')}</span>
                </div>
                <p className="font-mono text-sm text-text-light leading-relaxed">
-                  {tr('The validation service is unavailable. We could not check', '验证服务暂时不可用，无法确认')} <span className="text-electric-blue">"{serviceErrorWord}"</span>{tr('.', ' 是否正确。')}
+                  {tr('We could not check', '暂时无法核验')} <span className="text-electric-blue">"{serviceErrorWord}"</span>{tr('. Press Enter to retry, or add it if you are sure.', '。按回车重试，或确认拼写后仍然添加。')}
                </p>
                <div className="flex gap-4 w-full">
                   <button 
                     onClick={() => setServiceErrorWord(null)}
                     className="flex-1 py-3 px-4 rounded-xl border border-mid-charcoal hover:bg-mid-charcoal transition-all font-mono text-xs uppercase tracking-widest"
                   >
-                    <HoverTranslationText text="Cancel" translation="取消" />
+                    {tr('Cancel', '取消')}
                   </button>
                   <button 
                     data-ui-sound="off"
                     onClick={handleManualAdd}
                     className="flex-1 py-3 px-4 rounded-xl bg-electric-purple text-white hover:bg-purple-500 transition-all font-sans font-bold text-sm shadow-lg shadow-purple-900/20"
                   >
-                    <HoverTranslationText text="Add Anyway" translation="仍然添加" />
+                    {tr('Add Anyway', '仍然添加')}
                   </button>
                </div>
             </div>

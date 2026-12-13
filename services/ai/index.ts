@@ -6,7 +6,7 @@ import { isSupabaseConfigured, supabase } from "../../lib/supabaseClient";
 import { getImageGenerationEdgeDebugInfo, requestImageGenerationViaEdge } from '../imageGenerationEdge';
 import { createLazyResource } from '../../utils/lazyResource';
 import { withinDeadline } from '../dictionaryLookupCache';
-import { createEdgeSpellingCheck } from './spellingEdge';
+import { checkRemoteSpelling, createEdgeSpellingCheck } from './spellingEdge';
 
 const readRuntimeEnv = (key: string): string | undefined => {
   const viteEnv = (import.meta as any)?.env;
@@ -34,8 +34,6 @@ class AIServiceManager implements AIService {
     });
     return error ? null : data;
   }, this.getValidationTimeoutMs(2500));
-  private missingSpellingApiKeyWarned = false;
-  private spellingEdgeUnavailableWarned = false;
 
   // Track AI availability for graceful degradation
   private enabled: boolean = false;
@@ -196,27 +194,18 @@ class AIServiceManager implements AIService {
     }
     if (options?.skipLLM) return { isValid: false, found: false };
 
-    if (isSupabaseConfigured) {
-      const result = await this.checkEdge(word, options?.signal);
-      if (result) return result;
-      if (options?.signal?.aborted) return { isValid: false, serviceError: true };
-      if (!this.spellingEdgeUnavailableWarned) {
-        console.warn('Spelling check unavailable, using permissive fallback.');
-        this.spellingEdgeUnavailableWarned = true;
-      }
-      return { isValid: true };
-    }
+    return checkRemoteSpelling(() => this.checkRemoteWord(word, apiKey, endpoint, options?.signal));
+  }
 
-    // 2. Fallback to remote spelling check
-    // If explicit args provided (e.g. from testing UI), use them
+  private async checkRemoteWord(word: string, apiKey?: string, endpoint?: string, consumer?: AbortSignal) {
+    if (consumer?.aborted) return null;
+    if (isSupabaseConfigured) return this.checkEdge(word, consumer);
     if (apiKey) {
-       console.log(`Local validation miss for: "${word}", falling back to remote spelling check...`);
-       const userProvider = AISettings.getProvider();
-       const provider = await this.getProvider(userProvider);
-       return withinDeadline(
-         signal => provider.validateSpelling(word, apiKey, endpoint, { signal }),
-         this.getValidationTimeoutMs(), options?.signal,
-       ).catch(() => ({ isValid: false, serviceError: true }));
+      const provider = await this.getProvider(AISettings.getProvider());
+      return withinDeadline(
+        signal => provider.validateSpelling(word, apiKey, endpoint, { signal }),
+        this.getValidationTimeoutMs(), consumer,
+      );
     }
 
     const { providerType, apiKey: resolvedKey, endpoint: resolvedEndpoint } = this.resolveConfig('TEXT');
@@ -235,27 +224,12 @@ class AIServiceManager implements AIService {
       || readRuntimeEnv('VITE_SPELLING_CHECK_ENDPOINT')
       || resolvedEndpoint;
 
-    if (!spellingApiKey) {
-      if (!this.missingSpellingApiKeyWarned) {
-        console.warn('No spelling API key configured (SPELLING_CHECK_API_KEY / GEMINI_API_KEY). Remote spelling check is disabled, using permissive fallback.');
-        this.missingSpellingApiKeyWarned = true;
-      }
-      return { isValid: true };
-    }
-
-    console.log(`Local validation miss for: "${word}", falling back to remote spelling check...`);
-
-    const timeoutMs = this.getValidationTimeoutMs();
-    try {
-      const spellingProvider = await this.getProvider(spellingProviderType);
-      return await withinDeadline(
-        signal => spellingProvider.validateSpelling(word, spellingApiKey, spellingEndpoint, { signal }),
-        timeoutMs, options?.signal,
-      );
-    } catch (error) {
-      console.warn(`Remote spelling check failed, fallback to permissive mode for "${word}":`, error);
-      return { isValid: true };
-    }
+    if (!spellingApiKey) return null;
+    const spellingProvider = await this.getProvider(spellingProviderType);
+    return withinDeadline(
+      signal => spellingProvider.validateSpelling(word, spellingApiKey, spellingEndpoint, { signal }),
+      this.getValidationTimeoutMs(), consumer,
+    );
   }
 
   async optimizeWordSelection(
