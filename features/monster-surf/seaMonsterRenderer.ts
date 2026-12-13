@@ -1,5 +1,5 @@
 import { SURF_CHASE_ATTACK_MS, SURF_CHASE_RETREAT_MS, SURF_WORLD_WIDTH } from './constants.ts';
-import { INKFIN_CROPS, type SeaMonsterPose } from './seaMonsterArt.ts';
+import { drawInkfin, INKFIN_BOUNDS, type SeaMonsterPose } from './seaMonsterArt.ts';
 import { createSeaMonsterNavigator, findSeaMonsterWaterPoint, type SeaMonsterPoint } from './seaMonsterNavigation.ts';
 import type { SurfState } from './types.ts';
 
@@ -14,11 +14,19 @@ export function seaChaseCameraOffset(height: number, chase: SurfState['chase']):
   return 54 * clamp((680 - height) / 84) * entry;
 }
 
+// The middle of the screen is open. Ease down only as the horns approach a side panel.
+function headroom(width: number, height: number, x: number) {
+  const side = Math.min(x, width - x);
+  const panel = clamp((width + 50) * .152, 211, 240);
+  const bottom = height < 540 ? 172 : 190;
+  return 14 + (bottom - 14) * smooth((panel + 210 - side) / 100);
+}
+
 /** Move the whole ocean to frame a real detour; never move the swimmer off its route.
  * Hold the gained framing until restart, leaving space ahead of the board. */
-export function seaNavigationCameraOffset(width: number, height: number, boardY: number, actorTop: number | undefined, previous: number): number {
+export function seaNavigationCameraOffset(width: number, height: number, boardY: number, actorTop: number | undefined, previous: number, actorX: number): number {
   const maximum = Math.max(0, height - boardY - 110);
-  const safeTop = width >= 1900 ? 222 : 216;
+  const safeTop = headroom(width, height, actorX);
   const needed = actorTop === undefined ? 0 : safeTop - actorTop;
   return clamp(Math.max(previous, needed), 0, maximum);
 }
@@ -34,7 +42,7 @@ export interface SeaMonsterFrame {
 }
 
 /** A visual actor only. Chase outcome and distance remain owned by the simulation. */
-export function createSeaMonsterRenderer(ctx: CanvasRenderingContext2D, sprite?: HTMLImageElement) {
+export function createSeaMonsterRenderer(ctx: CanvasRenderingContext2D) {
   let lastTime = -1;
   const navigator = createSeaMonsterNavigator();
   let position: SeaMonsterPoint | null = null;
@@ -54,8 +62,6 @@ export function createSeaMonsterRenderer(ctx: CanvasRenderingContext2D, sprite?:
     const compact = height < 680;
     const artUnit = clamp(width / 1366, 0.94, 1.08);
     const baseScale = (compact ? 0.32 : 0.36) * artUnit;
-    const hudBottom = width >= 1900 ? 214 : 208;
-    const safeTop = Math.min(hudBottom + 8, heroY - 95);
     const separation = clamp(chase.gap, 20, 650);
     const distanceRatio = clamp((separation - 70) / 580);
     const lateral = (120 + distanceRatio * 185) * artUnit;
@@ -76,7 +82,7 @@ export function createSeaMonsterRenderer(ctx: CanvasRenderingContext2D, sprite?:
     const retreat = chase.phase === 'retreating' ? clamp(chase.phaseMs / SURF_CHASE_RETREAT_MS) : 0;
     const attack = chase.phase === 'attacking' ? clamp(chase.phaseMs / SURF_CHASE_ATTACK_MS) : 0;
     const close = chase.action === 'close' && chase.phase !== 'attacking' ? 1 - clamp(chase.actionMs / 700) : 0;
-    // Alternating strokes use real left/right drawings, with a brief frontal recovery.
+    // Report the stroke for the splash direction and the action gallery.
     const paddle = Math.floor(state.elapsedMs / 440) % 6;
     let pose: SeaMonsterPose = paddle < 2 ? 'paddle-left' : paddle < 4 ? 'paddle-right' : 'emerge';
     if (chase.phase === 'warning' && emergence < 1) pose = 'emerge';
@@ -85,9 +91,8 @@ export function createSeaMonsterRenderer(ctx: CanvasRenderingContext2D, sprite?:
     if (chase.phase === 'retreating') pose = 'retreat';
     if (reduced && chase.phase === 'chasing' && chase.mistakes < 2 && close === 0) pose = 'emerge';
     const scale = baseScale * (1 + (chase.phase === 'attacking' ? smooth(attack / 0.5) * 0.10 : 0));
-    // Keep the entire silhouette below the three HUD cards at the shortest desktop height.
-    // Horizontal separation communicates the remaining chase gap when vertical space is tight.
-    const baseY = Math.max(heroY - desiredLift, safeTop + 365 * scale);
+    const safeTop = headroom(width, height, targetX);
+    const baseY = Math.max(heroY - desiredLift, safeTop + INKFIN_BOUNDS.anchorY * scale + 8);
     let x = targetX;
     let y = baseY;
     let opacity = 1;
@@ -100,7 +105,7 @@ export function createSeaMonsterRenderer(ctx: CanvasRenderingContext2D, sprite?:
     if (chase.phase === 'retreating') {
       const turn = smooth(retreat / 0.35);
       x += side * smooth(retreat) * (reduced ? 25 : 120) * artUnit;
-      y = Math.max(y - smooth(retreat) * (reduced ? 0 : 28) * artUnit, safeTop + INKFIN_CROPS.retreat.anchorY * scale + 8);
+      y = Math.max(y - smooth(retreat) * (reduced ? 0 : 28) * artUnit, safeTop + INKFIN_BOUNDS.anchorY * scale + 8);
       angle = reduced ? 0 : side * turn * -0.12;
       submerged = smooth((retreat - 0.35) / 0.65) * 150 * scale;
       opacity = 1 - smooth((retreat - 0.52) / 0.48);
@@ -141,10 +146,9 @@ export function createSeaMonsterRenderer(ctx: CanvasRenderingContext2D, sprite?:
     }
     x = position.x * unit;
     y = heroY + (position.y - state.distance) * unit;
-    const crop = INKFIN_CROPS[pose];
     return { pose, x, y, scale, opacity, time: elapsed, bob, angle, submerged, stroke, emergence,
       retreat, attack, close, foreground: chase.phase === 'attacking' && attack >= 0.35,
-      top: y - crop.anchorY * scale + bob + submerged, reduced,
+      top: y - INKFIN_BOUNDS.anchorY * scale + bob + submerged, reduced,
       worldX: position.x, worldY: position.y, footprintRx: footprint.rx, footprintRy: footprint.ry,
       navigation: route.navigation, clearance: route.clearance, routePoints: route.route.length };
   }
@@ -203,28 +207,6 @@ export function createSeaMonsterRenderer(ctx: CanvasRenderingContext2D, sprite?:
     }
     ctx.restore();
   }
-  function fallback(frame: SeaMonsterFrame) {
-    const k = frame.scale / 0.32;
-    // Asset-failure fallback preserves this character's navy body, coral horns and gold eyes.
-    ctx.save(); ctx.translate(frame.x, frame.y + frame.submerged); ctx.scale(k, k);
-    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-    for (const side of [-1, 1]) {
-      ctx.beginPath(); ctx.moveTo(side * 28, -12);
-      ctx.bezierCurveTo(side * 81, -33, side * 82, 16, side * 50, 12);
-      ctx.strokeStyle = '#373A79'; ctx.lineWidth = 17; ctx.stroke();
-      ctx.strokeStyle = '#F69584'; ctx.lineWidth = 6; ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(side * 27, -61); ctx.quadraticCurveTo(side * 47, -113, side * 17, -100);
-      ctx.strokeStyle = '#F58577'; ctx.lineWidth = 13; ctx.stroke();
-    }
-    ellipse(0, -42, 44, 51, '#343B7F'); ellipse(0, -13, 31, 18, '#ACAECF');
-    for (const side of [-1, 1]) {
-      ellipse(side * 21, -43, 13, 16, '#FFC94D'); ellipse(side * 19, -42, 5, 10, '#162645');
-      ellipse(side * 23, -48, 2.5, 3, '#FFFDE4');
-      ellipse(side * 34, -20, 3, 2, '#4BE1E7');
-    }
-    if (frame.pose === 'attack') ellipse(0, -9, 17, 13, '#40214B');
-    ctx.restore();
-  }
   function impact(frame: SeaMonsterFrame) {
     if (frame.attack < 0.45) return;
     const progress = clamp((frame.attack - 0.45) / 0.55);
@@ -246,19 +228,10 @@ export function createSeaMonsterRenderer(ctx: CanvasRenderingContext2D, sprite?:
     if (!frame) return;
     if (!foreground) { wake(frame); ripples(frame, false); }
     if (frame.foreground !== foreground) return;
-    const crop = INKFIN_CROPS[frame.pose];
     ctx.save(); ctx.globalAlpha = frame.opacity;
     // Hide the lower body under the waterline as it rises and dives; foam stays on the surface.
     ctx.beginPath(); ctx.rect(frame.x - 220, frame.y - 260, 440, 286); ctx.clip();
-    if (sprite?.complete && sprite.naturalWidth > 0) {
-      ctx.translate(frame.x, frame.y + frame.bob + frame.submerged);
-      ctx.rotate(frame.angle);
-      const breadth = frame.reduced ? 1 : 1 + Math.sin(frame.time * 5.2) * 0.008;
-      ctx.scale(breadth, 1 / breadth);
-      ctx.drawImage(sprite, crop.x, crop.y, crop.width, crop.height,
-        -crop.anchorX * frame.scale, -crop.anchorY * frame.scale,
-        crop.width * frame.scale, crop.height * frame.scale);
-    } else fallback(frame);
+    drawInkfin(ctx, frame);
     ctx.restore();
     ripples(frame, true);
     impact(frame);

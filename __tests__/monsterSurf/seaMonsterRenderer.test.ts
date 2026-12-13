@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSurfState } from '../../features/monster-surf/game.ts';
 import { createSeaMonsterRenderer, seaChaseCameraOffset, seaNavigationCameraOffset } from '../../features/monster-surf/seaMonsterRenderer.ts';
-import { INKFIN_CROPS } from '../../features/monster-surf/seaMonsterArt.ts';
+import { INKFIN_BOUNDS } from '../../features/monster-surf/seaMonsterArt.ts';
 import type { SurfState } from '../../features/monster-surf/types.ts';
 
 // Layout checks use the production actor's prepare step, without a browser or a mock game engine.
@@ -11,15 +11,18 @@ const chaseState = (): SurfState => ({ ...createSurfState(), phase: 'surfing', e
   correct: 10, chase: { ...createSurfState().chase, phase: 'chasing', phaseMs: 3000 } });
 const viewport = (width = 1366, height = 596) => ({ width, height, heroX: width * 0.5, heroY: height * 0.57 });
 
-test('the whole sea creature remains visible below the HUD on every supported desktop size', () => {
-  for (const [width, height] of [[1366, 596], [1440, 728], [1920, 908]]) {
+test('the whole sea creature remains visible clear of both side panels on every supported desktop size', () => {
+  for (const [width, height] of [[1316, 497], [1390, 583], [1854, 736], [1366, 596], [1440, 728], [1920, 908]]) {
     const actor = createSeaMonsterRenderer(context);
     const view = viewport(width, height);
-    for (const elapsedMs of [9000, 9500, 10000]) {
-      const state = { ...chaseState(), elapsedMs };
+    for (const heroX of [width * .5, width * .38, width * .62]) {
+      view.heroX = heroX;
+      actor.reset();
+      const state = chaseState();
       const frame = actor.prepare(state, view, false)!;
-      const crop = INKFIN_CROPS[frame.pose];
-      assert.ok(frame.top >= (width >= 1900 ? 214 : 208), `${width}: sprite top ${frame.top}`);
+      const crop = INKFIN_BOUNDS;
+      const underPanel = Math.min(frame.x, width - frame.x) - crop.anchorX * frame.scale < 240;
+      assert.ok(frame.top >= (underPanel ? (height < 540 ? 164 : 180) : 14), `${width}: head at ${frame.top}`);
       assert.ok(frame.y < view.heroY, `${width}: waterline remains behind the surfer`);
       assert.ok(frame.x - crop.anchorX * frame.scale >= 0);
       assert.ok(frame.x + (crop.width - crop.anchorX) * frame.scale <= width);
@@ -83,11 +86,12 @@ test('short-screen camera gently opens a real rear corridor and never jumps back
 });
 
 test('detour camera fits the actor without stealing all water ahead or snapping back after escape', () => {
-  const offset = seaNavigationCameraOffset(1316, 594, 392.58, 156, 0);
-  assert.equal(offset, 60);
-  assert.equal(seaNavigationCameraOffset(1316, 594, 392.58, 250, offset), offset);
-  assert.equal(seaNavigationCameraOffset(1316, 594, 392.58, undefined, offset), offset);
-  const capped = seaNavigationCameraOffset(1316, 594, 392.58, -400, offset);
+  const offset = seaNavigationCameraOffset(1316, 594, 392.58, 156, 0, 140);
+  assert.equal(offset, 34);
+  assert.equal(seaNavigationCameraOffset(1316, 594, 392.58, 156, 0, 658), 0, 'unobstructed centre');
+  assert.equal(seaNavigationCameraOffset(1316, 594, 392.58, 250, offset, 140), offset);
+  assert.equal(seaNavigationCameraOffset(1316, 594, 392.58, undefined, offset, 140), offset);
+  const capped = seaNavigationCameraOffset(1316, 594, 392.58, -400, offset, 140);
   assert.equal(594 - 392.58 - capped, 110, 'leave visible water in front of the board');
-  assert.equal(seaNavigationCameraOffset(1316, 594, 392.58, 156, offset), offset, 'a repeated paused projection is unchanged');
+  assert.equal(seaNavigationCameraOffset(1316, 594, 392.58, 156, offset, 140), offset, 'a repeated paused projection is unchanged');
 });

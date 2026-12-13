@@ -28,7 +28,6 @@ function rendererFixture(t: TestContext) {
   const screen = { devicePixelRatio: 1 };
   const box = { width: 1318, height: 596 };
   Object.defineProperty(globalThis, 'window', { configurable: true, value: screen });
-  const gull = { complete: true, naturalWidth: 2200 } as HTMLImageElement;
   let frames = 0;
   const birdPositions: number[][] = [];
   let lastTranslation: number[] = [];
@@ -39,7 +38,8 @@ function rendererFixture(t: TestContext) {
       return (...args: unknown[]) => {
         for (const arg of args) if (typeof arg === 'number') assert.ok(Number.isFinite(arg), `${String(property)} received ${arg}`);
         if (property === 'translate') lastTranslation = args as number[];
-        if (property === 'drawImage' && args[0] === gull) birdPositions.push(lastTranslation);
+        // One navy body contour per gull, independent of the angle of its two wings.
+        if (property === 'ellipse' && args[2] === 3.1 && args[3] === 5.2) birdPositions.push(lastTranslation);
         if (property === 'setTransform') frames++;
       };
     },
@@ -49,7 +49,7 @@ function rendererFixture(t: TestContext) {
     dataset: {} as Record<string, string>, width: 0, height: 0,
     getContext: () => context, getBoundingClientRect: () => box,
   } as unknown as HTMLCanvasElement;
-  const renderer = createSurfRenderer(canvas, [], undefined, gull);
+  const renderer = createSurfRenderer(canvas);
   t.after(() => {
     renderer.destroy();
     if (oldWindow) Object.defineProperty(globalThis, 'window', oldWindow);

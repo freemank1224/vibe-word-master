@@ -1,31 +1,21 @@
 import { SURF_HERO_Y, SURF_WORLD_WIDTH, SURF_RIDER_SCALE, SURF_MAX_VISIBLE_GULLS, surfMagnetRadius } from './constants.ts';
 import { createSeaMonsterRenderer, seaChaseCameraOffset, seaNavigationCameraOffset } from './seaMonsterRenderer.ts';
 import { createSeaSurface } from './seaSurface.ts';
-import { INKFIN_CROPS } from './seaMonsterArt.ts';
-import { SURF_CHARACTER_CROPS } from './surfCharacterArt.ts';
-import { chooseSurfPose, smoothSurfHeading, SURF_POSE_INDEX, type SurfPose } from './surfPose.ts';
-import { SURF_GULL_CROPS } from './art.ts';
+import { INKFIN_BOUNDS } from './seaMonsterArt.ts';
+import { createVectorRider } from './riderVectors.ts';
+import { chooseSurfPose, smoothSurfHeading, type SurfPose } from './surfPose.ts';
+import { drawIsland } from './islandVectors.ts';
 import { SURF_ISLAND_ART, SURF_ISLAND_SOURCE_TO_WORLD } from './islandArt.ts';
 import type { SurfObstacle, SurfRenderer, SurfState } from './types';
 
 const TAU = Math.PI * 2;
-const GULL_WINGSPAN = Math.max(1, ...SURF_GULL_CROPS.map(crop => crop.width));
-const GULL_FLAP_SEQUENCE = [0, 3, 1, 2, 1, 3];
-// Body anchors keep folded and extended wings at the same physical scale.
-const GULL_BODY_ANCHORS = [0.74, 0.57, 0.45, 0.70];
 const clamp = (n: number, min = 0, max = 1) => Math.max(min, Math.min(max, n));
 const random = (n: number) => { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); };
 type WakePoint = { x: number; distance: number; time: number };
 type CrystalBurst = { group: number; count: number; bornAt: number; updatedAt: number };
 
 /** Original Canvas 2D ocean art. This module never changes game state or awards pickups. */
-export function createSurfRenderer(
-  canvas: HTMLCanvasElement,
-  sprites: HTMLImageElement[],
-  environment?: HTMLImageElement,
-  gullSprite?: HTMLImageElement,
-  seaMonsterSprite?: HTMLImageElement,
-): SurfRenderer {
+export function createSurfRenderer(canvas: HTMLCanvasElement): SurfRenderer {
   const context = canvas.getContext('2d', { alpha: false });
   if (!context) return { render: () => undefined, destroy: () => undefined };
   const ctx = context;
@@ -34,7 +24,8 @@ export function createSurfRenderer(
   shallows.addColorStop(0, '#129DAA98');
   shallows.addColorStop(0.55, '#A1FFDD74');
   shallows.addColorStop(1, '#87FFEA00');
-  const seaMonster = createSeaMonsterRenderer(ctx, seaMonsterSprite);
+  const rider = createVectorRider(ctx);
+  const seaMonster = createSeaMonsterRenderer(ctx);
   let width = 1000;
   let height = 580;
   let unit = 1;
@@ -85,14 +76,7 @@ export function createSurfRenderer(
     const y = screenY(item.y, state);
     const rx = art.collisionRx * unit;
     const ry = art.collisionRy * unit;
-    const { crop } = art;
-    // Trees and buildings share one source-to-world scale across every island.
-    // Native artwork supplies the extra land and objects on a larger island.
-    const sourceScale = SURF_ISLAND_SOURCE_TO_WORLD * unit;
-    const spriteWidth = crop.width * sourceScale;
-    const spriteHeight = crop.height * sourceScale;
-    const left = x - art.anchorX * sourceScale;
-    const top = y - art.anchorY * sourceScale;
+    const top = y - art.anchorY * SURF_ISLAND_SOURCE_TO_WORLD * unit;
     if (top > height || y + ry * 1.55 < 0 || x - rx * 1.55 > width || x + rx * 1.55 < 0) return;
     ctx.save();
     // Broken foam lines expand over the transparent fringe of the native shoal.
@@ -110,17 +94,7 @@ export function createSurfRenderer(
       ctx.strokeStyle = i % 2 ? '#EFFFF4AD' : '#C4FFF590';
       ctx.lineWidth = (1.7 - 0.5 * pulse) * unit; ctx.stroke();
     }
-    if (environment?.complete && environment.naturalWidth > 0) {
-      // The native coastline includes its own shoals and foam, including inlets.
-      ctx.drawImage(environment, crop.x, crop.y, crop.width, crop.height,
-        left, top, spriteWidth, spriteHeight);
-    } else {
-      // A compact loading fallback; the playable scene uses the generated island atlas.
-      const ripple = reduced ? 0 : Math.sin(sceneTime * 1.6 + item.id) * unit;
-      ellipse(x, y + ripple, rx * 1.06, ry * 1.06, '#B8F6E96A');
-      ellipse(x, y, rx, ry, '#E8C78B');
-      ellipse(x - rx * 0.08, y - ry * 0.1, rx * 0.87, ry * 0.81, '#F5DEA3');
-    }
+    if (typeof Path2D !== 'undefined') drawIsland(ctx, item.variant, x, y, unit);
     const actionPhase = state.phase === 'paused' ? state.resumePhase : state.phase;
     if (item.hit && (actionPhase === 'hurt' || actionPhase === 'sinking') && state.phaseMs < 180) {
       ctx.beginPath(); ctx.ellipse(x, y, rx * 1.04, ry * 1.04, 0, 0, TAU);
@@ -384,18 +358,18 @@ export function createSurfRenderer(
     const phase = state.phase === 'paused' ? state.resumePhase : state.phase;
     const riderUnit = riderPaintUnit();
     const cx = state.x * unit;
-    const cy = heroY - 118 * riderUnit;
+    const cy = heroY - 132 * riderUnit;
     for (let i = 0; i < gullArrivals.length; i += 1) {
       const ring = Math.floor(i / 7);
       // A fixed angular seed prevents the existing flock from snapping when a new gull joins.
-      const angle = i * TAU * 0.381966 + ring * 0.7 + (reduced ? 0 : sceneTime * (1.5 - Math.min(ring, 5) * 0.12));
+      const angle = (i % 7) * TAU * 3 / 7 + ring * 0.7 + (reduced ? 0 : sceneTime * (1.5 - Math.min(ring, 5) * 0.12));
       const depth = Math.sin(angle);
       const front = depth > 0;
       if (front !== foreground) continue;
-      const orbitX = (34 + Math.sqrt(ring) * 19) * riderUnit;
-      const orbitY = (11 + Math.sqrt(ring) * 10) * riderUnit;
+      const orbitX = (63 + ring * 29) * riderUnit;
+      const orbitY = (20 + ring * 12) * riderUnit;
       const targetX = cx + Math.cos(angle) * orbitX;
-      const targetY = cy + depth * orbitY - ring * 4 * riderUnit;
+      const targetY = cy + depth * orbitY - ring * 17 * riderUnit;
       const age = state.elapsedMs - (gullArrivals[i] ?? 0);
       const arrival = reduced ? 1 : clamp(age / 1000);
       const ease = 1 - (1 - arrival) ** 3;
@@ -405,26 +379,31 @@ export function createSurfRenderer(
         const flightMs = Math.max(0, state.phaseMs - (state.chase.phase === 'attacking' ? 800 : 0));
         x += flightMs * 0.12 * riderUnit; y -= flightMs * 0.055 * riderUnit;
       }
-      const flapStep = reduced ? 2 : Math.floor(sceneTime * 8 + i * 1.7) % GULL_FLAP_SEQUENCE.length;
-      const pose = GULL_FLAP_SEQUENCE[flapStep];
-      const crop = SURF_GULL_CROPS[pose];
-      const wingspan = (34 + 2 * depth) * riderUnit;
-      const spriteScale = wingspan / GULL_WINGSPAN;
-      const gullWidth = crop ? crop.width * spriteScale : wingspan;
-      const gullHeight = crop ? crop.height * spriteScale : wingspan * 0.55;
-      ctx.save(); ctx.translate(x, y);
+      const flap = reduced ? 0 : Math.sin(sceneTime * 9 + i * 1.7);
+      const wing = (34 + 2 * depth) * riderUnit / 36;
+      ctx.save();
+      ctx.translate(x, y);
       ctx.rotate(reduced ? 0 : Math.cos(angle) * 0.17 - smoothedHeading / 3000);
-      ctx.globalAlpha = 0.94 + 0.06 * depth;
-      if (gullSprite?.complete && gullSprite.naturalWidth > 0 && crop) {
-        ctx.drawImage(gullSprite, crop.x, crop.y, crop.width, crop.height,
-          -gullWidth / 2, -gullHeight * GULL_BODY_ANCHORS[pose], gullWidth, gullHeight);
-      } else {
-        const flapHeight = (reduced ? 2 : Math.sin(sceneTime * 9 + i) * 4) * riderUnit;
-        line([-gullWidth * 0.48, -flapHeight, -gullWidth * 0.24, -4 * riderUnit, 0, 1 * riderUnit, gullWidth * 0.24, -4 * riderUnit, gullWidth * 0.48, -flapHeight], '#347F97', 4.6 * riderUnit);
-        line([-gullWidth * 0.48, -flapHeight - riderUnit, -gullWidth * 0.24, -5 * riderUnit, 0, 0, gullWidth * 0.24, -5 * riderUnit, gullWidth * 0.48, -flapHeight - riderUnit], '#FFFEF2', 3.3 * riderUnit);
-        ellipse(0, 1 * riderUnit, 3 * riderUnit, 6 * riderUnit, '#FFFCEF');
-        polygon([-2 * riderUnit, 5 * riderUnit, 2 * riderUnit, 5 * riderUnit, 0, 8 * riderUnit], '#E6A94A');
+      ctx.scale(wing, wing);
+      ctx.globalAlpha = .94 + .06 * depth;
+      // Keep the wing roots pinned at the shoulders while the tips sweep up and down.
+      for (const side of [-1, 1]) {
+        ctx.save(); ctx.scale(side, 1);
+        const tip = 18 - 4 * flap * flap, lift = -2 + flap * 10;
+        ctx.beginPath();
+        ctx.moveTo(0, 2);
+        ctx.bezierCurveTo(5, -6, 9, -7, tip, lift);
+        ctx.quadraticCurveTo(tip - 5, lift + 1.5, 9, .4);
+        ctx.lineTo(2, 5);
+        ctx.closePath();
+        ctx.fillStyle = '#fcfff7'; ctx.fill();
+        ctx.strokeStyle = '#315477'; ctx.lineWidth = 1; ctx.stroke();
+        polygon([tip, lift, tip - 4, lift + .3, 10, -2.4], '#546483');
+        ctx.restore();
       }
+      ellipse(0, 1, 3.1, 5.2, '#315477');
+      ellipse(0, .8, 2.4, 4.6, '#fffcf0');
+      polygon([-1.9, 4, 1.9, 4, 0, 7.8], '#ffac42', '#aa5e33', .6);
       ctx.restore();
     }
   }
@@ -432,17 +411,10 @@ export function createSurfRenderer(
   function monster(state: SurfState, reduced: boolean) {
     const phase = state.phase === 'paused' ? state.resumePhase : state.phase;
     const monsterId = Number.isInteger(state.monster) && state.monster >= 0 && state.monster < 7 ? state.monster : 1;
-    const sprite = sprites[monsterId];
-    const crops = SURF_CHARACTER_CROPS[monsterId];
-    const crop = crops?.[SURF_POSE_INDEX[selectedPose]];
-    const baseCrop = crops?.[0];
     const x = state.x * unit;
     const riderUnit = riderPaintUnit();
     const moving = phase === 'surfing' || phase === 'cleared' || phase === 'hurt';
     const ready = phase === 'ready';
-    const lean = moving && !reduced ? -clamp(smoothedHeading / 2_100, -0.07, 0.07) : 0;
-    const jump = phase === 'cleared' ? 12 * Math.sin(Math.PI * clamp(state.phaseMs / 650)) : 0;
-    const bob = reduced ? 0 : (Math.sin(sceneTime * (moving ? 5.5 : 2.4)) * (moving ? 1.5 : 3) - jump) * riderUnit;
     const hurt = phase === 'hurt';
     const sinking = phase === 'sinking';
     const over = phase === 'over';
@@ -466,39 +438,28 @@ export function createSurfRenderer(
       }
       if (state.navigation === 'locked') {
         ctx.setLineDash([]); ctx.strokeStyle = '#EA755F7D'; ctx.lineWidth = 2 * riderUnit;
-        ctx.beginPath(); ctx.ellipse(x, heroY, 28 * riderUnit, 36 * riderUnit, lean, 0, TAU); ctx.stroke();
+        ctx.beginPath(); ctx.ellipse(x, heroY, 28 * riderUnit, 36 * riderUnit, reduced ? 0 : -Math.tanh(smoothedHeading / 126) * .74, 0, TAU); ctx.stroke();
       }
       ctx.restore();
     }
     if (moving || ready) boardSpray(x, ready, reduced);
-    if (!over && (!sinking || fallProgress < 0.9) && sprite?.complete && sprite.naturalWidth > 0 && crop && baseCrop) {
-      // All poses use one source-pixel scale. A wider carve or taller celebration
-      // changes its silhouette without resizing the monster's head and body.
-      const scale = (ready ? 196 : 120) * riderUnit / baseCrop.height;
-      const drawWidth = crop.width * scale;
-      const drawHeight = crop.height * scale;
-      const anchorX = (crop.anchorX ?? crop.width * 0.5) * scale;
-      const anchorY = (crop.anchorY ?? crop.height * 0.8) * scale;
-      const wobble = hurt && !reduced ? Math.sin(hurtProgress * Math.PI * 4) * 0.018 * (1 - hurtProgress) : 0;
-      const dropX = sinking && !reduced ? Math.sin(fallProgress * Math.PI * 0.75) * 13 * riderUnit : 0;
-      const dropY = sinking ? fallProgress * 29 * riderUnit : 0;
+    if (!over && (!sinking || fallProgress < .9)) {
+      const h = (ready ? 196 : 120) * riderUnit;
       setCanvasData('riderVisible', 'true');
-      setCanvasData('riderWidth', drawWidth.toFixed(2));
-      setCanvasData('riderHeight', drawHeight.toFixed(2));
-      setCanvasData('riderX', (x + dropX - anchorX).toFixed(2));
-      setCanvasData('riderY', (heroY + bob + dropY - anchorY).toFixed(2));
+      setCanvasData('riderWidth', (h * 1.04).toFixed(2));
+      setCanvasData('riderHeight', h.toFixed(2));
+      setCanvasData('riderX', (x - h * .52).toFixed(2));
+      setCanvasData('riderY', (heroY - h * .8).toFixed(2));
       setCanvasData('riderScale', String(SURF_RIDER_SCALE));
       setCanvasData('riderBoardX', x.toFixed(2));
       setCanvasData('riderBoardY', heroY.toFixed(2));
-      ctx.save(); ctx.translate(x + dropX, heroY + bob + dropY);
-      ctx.rotate(lean + wobble);
-      if (sinking) ctx.globalAlpha = clamp((0.9 - fallProgress) / 0.38);
-      else if ((hurt || (state.invulnerableMs > 0 && phase !== 'cleared')) && Math.floor(state.elapsedMs / 95) % 2 === 0) ctx.globalAlpha = 0.67;
-      ellipse(1 * riderUnit, 7 * riderUnit, (ready ? 31 : 23) * riderUnit, (ready ? 10 : 7) * riderUnit, '#1D4C6729');
-      // Each generated frame already includes its surfboard and action pose.
-      // No standing portrait, separate board, image tween or cross-fade is layered underneath.
-      ctx.drawImage(sprite, crop.x, crop.y, crop.width, crop.height,
-        -anchorX, -anchorY, drawWidth, drawHeight);
+      ctx.save();
+      if (sinking) ctx.globalAlpha = clamp((.9 - fallProgress) / .38);
+      else if (!reduced && (hurt || (state.invulnerableMs > 0 && phase !== 'cleared')))
+        ctx.globalAlpha = .84 + .16 * Math.cos(state.elapsedMs * Math.PI / 95);
+      rider.draw({ monster: monsterId, x, y: heroY, height: h, heading: smoothedHeading,
+        time: sceneTime, phase: sinking && attacked && state.phaseMs < 800 ? 'surfing' : phase,
+        phaseMs: state.phaseMs, fall: sinking ? fallProgress : 0, reduced });
       ctx.restore();
       if (hurt && !reduced) {
         for (let i = 0; i < 3; i += 1) {
@@ -517,7 +478,8 @@ export function createSurfRenderer(
     if (disposed) return;
     const box = canvas.getBoundingClientRect();
     if (box.width < 1 || box.height < 1) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // Re-render paths at the current display scale, including browser zoom.
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
     // The simulation returns the same object while paused or waiting for audio.
     // Invalidate that still frame on resize, pixel-density change or motion toggle.
     const pixelWidth = Math.round(box.width * dpr); const pixelHeight = Math.round(box.height * dpr);
@@ -566,9 +528,9 @@ export function createSurfRenderer(
     const visualState = ready ? { ...state, distance: 400, x: 750 } : state;
     const preparedSeaFrame = seaMonster.prepare(visualState, { width, height, heroX: visualState.x * unit, heroY }, reducedMotion);
     if (visualState.chase.phase !== 'dormant') {
-      // A fixed head envelope avoids camera pulses as left/right sprite crops change.
-      const seaTop = preparedSeaFrame ? preparedSeaFrame.y - 365 * preparedSeaFrame.scale - 10 : undefined;
-      navigationCameraOffset = seaNavigationCameraOffset(width, height, heroY, seaTop, navigationCameraOffset);
+      // Use the same head envelope for every stroke to keep the camera steady.
+      const seaTop = preparedSeaFrame ? preparedSeaFrame.y - INKFIN_BOUNDS.anchorY * preparedSeaFrame.scale - 8 : undefined;
+      navigationCameraOffset = seaNavigationCameraOffset(width, height, heroY, seaTop, navigationCameraOffset, preparedSeaFrame?.x ?? width / 2);
     }
     heroY += navigationCameraOffset;
     const seaFrame = preparedSeaFrame ? { ...preparedSeaFrame,
@@ -577,15 +539,15 @@ export function createSurfRenderer(
     water(visualState.distance, heroY / unit, height / unit, unit, reducedMotion ? 0 : sceneTime);
     wakeTrail(visualState, reducedMotion); crystals(visualState, reducedMotion);
     setCanvasData('gullMaxWingspan', (36 * riderPaintUnit()).toFixed(2));
-    setCanvasData('gullOrbitY', (heroY - 118 * riderPaintUnit()).toFixed(2));
+    setCanvasData('gullOrbitY', (heroY - 132 * riderPaintUnit()).toFixed(2));
     setCanvasData('seaMonsterVisible', String(Boolean(seaFrame && seaFrame.opacity > 0.02)));
     setCanvasData('seaMonsterPose', seaFrame?.pose ?? 'hidden');
     if (seaFrame) {
-      const seaCrop = INKFIN_CROPS[seaFrame.pose];
-      setCanvasData('seaMonsterX', String(Math.round(seaFrame.x - seaCrop.anchorX * seaFrame.scale)));
+      const bounds = INKFIN_BOUNDS;
+      setCanvasData('seaMonsterX', String(Math.round(seaFrame.x - bounds.anchorX * seaFrame.scale)));
       setCanvasData('seaMonsterY', String(Math.round(seaFrame.top)));
-      setCanvasData('seaMonsterWidth', String(Math.round(seaCrop.width * seaFrame.scale)));
-      setCanvasData('seaMonsterHeight', String(Math.round(Math.min(seaCrop.height * seaFrame.scale, seaFrame.y + 26 - seaFrame.top))));
+      setCanvasData('seaMonsterWidth', String(Math.round(bounds.width * seaFrame.scale)));
+      setCanvasData('seaMonsterHeight', String(Math.round(Math.min(bounds.height * seaFrame.scale, seaFrame.y + 26 - seaFrame.top))));
       setCanvasData('seaMonsterWorldX', seaFrame.worldX.toFixed(3));
       setCanvasData('seaMonsterWorldY', seaFrame.worldY.toFixed(3));
       setCanvasData('seaMonsterFootprintRx', seaFrame.footprintRx.toFixed(3));
@@ -596,21 +558,18 @@ export function createSurfRenderer(
     } else {
       setCanvasData('seaMonsterNavigation', 'hidden');
     }
-    // Sort by contact with the water, rather than putting every sea-creature frame
-    // above islands behind the player. A nearby roof can now obscure a distant swimmer.
+    // Trees and roofs can pass in front of Inkfin. Keep the rider readable at
+    // the shoreline, with only the actual lunge crossing in front of the board.
     const layers: { depth: number; draw: () => void }[] = visualState.obstacles.map(item => ({
       depth: item.y, draw: () => obstacle(item, visualState, reducedMotion),
     }));
-    const boardDepth = visualState.distance + 12;
-    layers.push({ depth: boardDepth, draw: () => {
-      gulls(visualState, reducedMotion, false);
-      monster(visualState, reducedMotion);
-      gulls(visualState, reducedMotion, true);
-    } });
-    if (seaFrame) layers.push({ depth: seaFrame.foreground ? Math.max(boardDepth + 1, seaFrame.worldY) : seaFrame.worldY,
-      draw: () => { seaMonster.draw(seaFrame, false); seaMonster.draw(seaFrame, true); } });
+    if (seaFrame) layers.push({ depth: seaFrame.worldY, draw: () => seaMonster.draw(seaFrame, false) });
     layers.sort((a, b) => a.depth - b.depth);
     for (const layer of layers) layer.draw();
+    gulls(visualState, reducedMotion, false);
+    monster(visualState, reducedMotion);
+    gulls(visualState, reducedMotion, true);
+    if (seaFrame?.foreground) seaMonster.draw(seaFrame, true);
     pickupFeedback(visualState, reducedMotion);
     const visualPhase = state.phase === 'paused' ? state.resumePhase : state.phase;
     const impactMs = state.phaseMs - (visualPhase === 'sinking' && state.chase.phase === 'attacking' ? 800 : 0);

@@ -8,26 +8,24 @@
     *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#111122;color:#edf5ff;font:13px/1.4 system-ui,sans-serif}
     header{height:134px;padding:12px 24px}h1{margin:0 0 5px;color:#00e6f6;font-size:23px}p{margin:0 0 10px;color:#afb9d0}
     nav{display:flex;gap:7px;align-items:center;flex-wrap:nowrap}button{padding:7px 11px;background:#292c45;border:1px solid #505a77;color:#fff;border-radius:7px;cursor:pointer;white-space:nowrap}button[aria-pressed=true]{border-color:#03def0;color:#03def0}label{margin-left:8px;white-space:nowrap}#status{float:right;color:#25e292;font:12px ui-monospace,monospace;margin-top:5px}
-    main{height:calc(100vh - 172px);position:relative;overflow:hidden}canvas{display:block;width:100%;height:100%}
-    .hud{position:absolute;top:16px;left:50%;transform:translateX(-50%);width:calc(100% - 36px);max-width:1280px;display:grid;grid-template-columns:220px 1fr 220px;gap:12px;pointer-events:none}
-    .card{height:184px;background:#20233ded;border:1px solid #626d87;border-radius:15px;padding:17px}.card small{color:#9db8c6;letter-spacing:.1em}.card strong{display:block;font-size:21px;margin:5px 0 8px;color:#eaffff}.card p{font-size:12px;line-height:1.5}#route-status{color:#d8b3ff}#clearance{color:#25e292}footer{height:38px;padding:8px 24px;font-size:12px;color:#aeb7ce;display:flex;justify-content:space-between}
-    @media(min-width:1900px){.hud{top:22px;max-width:1420px;grid-template-columns:240px 1fr 240px}}
+    main{height:calc(100vh - 256px);position:relative;overflow:hidden}canvas{display:block;width:100%;height:100%}
+    .hud{position:absolute;inset:clamp(12px,1vw,20px) clamp(14px,1.2vw,24px) auto;display:flex;justify-content:space-between;pointer-events:none}
+    .scene-info{padding:10px 24px;height:84px}.scene-info strong{color:#eaffff}.scene-info p{margin:4px 0}.card{width:clamp(194px,14vw,216px);min-height:130px;background:#20233ded;border:1px solid #626d87;border-radius:15px;padding:17px}.card small{color:#9db8c6;letter-spacing:.1em}.card strong{display:block;font-size:21px;margin:5px 0 8px;color:#eaffff}.card p{font-size:12px;line-height:1.5}#route-status{color:#d8b3ff}#clearance{color:#25e292}footer{height:38px;padding:8px 24px;font-size:12px;color:#aeb7ce;display:flex;justify-content:space-between}
   </style>
 </head>
 <body>
-  <header><span id="status">Loading original artwork…</span><h1>INKFIN · ISLAND NAVIGATION</h1><p>Real game renderer · fixed world obstacles · no route overlay on the ocean</p>
+  <header><span id="status">Rendering vectors…</span><h1>INKFIN · ISLAND NAVIGATION</h1><p>Real game renderer · fixed world obstacles · no route overlay on the ocean</p>
     <nav aria-label="Navigation scenes"><button data-scene="large-island">Large island</button><button data-scene="archipelago">Coastal islands</button><button data-scene="near-shore">Near-shore target</button><button data-scene="hit-island">Previously hit island</button><button id="pause">Pause</button><button id="restart">Restart scene</button><button id="step">Step 100 ms</button><label><input id="reduced" type="checkbox" /> Reduced motion</label></nav>
   </header>
   <main><canvas aria-label="Sea creature follows the surfer around solid islands"></canvas><div class="hud">
-    <div class="card"><small>FOLLOWER ROUTE</small><strong id="route-status">Waiting for art</strong><p id="actor-position">World position —</p><p id="route-count">Detour frames —</p></div>
-    <div class="card"><small>SCENE</small><strong id="scene-title"></strong><p id="scene-description"></p><p>The surfer follows a controlled course. Inkfin must choose its own clear-water route.</p></div>
+    <div class="card"><small>FOLLOWER ROUTE</small><strong id="route-status">Waiting for renderer</strong><p id="actor-position">World position —</p><p id="route-count">Detour frames —</p></div>
     <div class="card"><small>INDEPENDENT COLLISION CHECK</small><strong id="clearance">Checking…</strong><p id="minimum-clearance">Minimum footprint clearance —</p><p id="sample-count">0 rendered frames</p></div>
   </div></main>
+  <section class="scene-info"><strong id="scene-title"></strong><p id="scene-description"></p><p>The surfer follows a controlled course. Inkfin must choose its own clear-water route.</p></section>
   <footer><span>Enter / Esc: pause or resume · R: restart · 1–4: scene · all clocks freeze when paused</span><span id="elapsed">0.0 s</span></footer>
   <script type="module">
     import { startSurf } from '/features/monster-surf/game.ts';
     import { createSurfRenderer } from '/features/monster-surf/renderer.ts';
-    import { INKFIN_ATLAS_URL } from '/features/monster-surf/seaMonsterArt.ts';
     import { SURF_ISLAND_ART } from '/features/monster-surf/islandArt.ts';
     const query = new URL(location.href).searchParams;
     const origin = 1600;
@@ -63,7 +61,6 @@
     const reduced=document.querySelector('#reduced'); reduced.checked=query.has('reduced');
     const canvas=document.querySelector('canvas');
     window.__SURF_SEA_NAV_QA={ready:false,scene:sceneKey};
-    const load=async url=>{const image=new Image();image.src=url;await image.decode();return image;};
     const setPause = value => {paused=value;document.querySelector('#pause').textContent=paused?'Resume':'Pause';};
     const reset = () => {elapsed=0;totalFrames=0;loops=0;minClearance=Infinity;detourFrames=0;waitingFrames=0;previousActor=null;violations=[];samples=[];previousTime=performance.now();};
     function setScene(key) {
@@ -98,12 +95,7 @@
     setScene(sceneKey);setPause(paused);
     try {
       const monster=new Date().getDay();
-      const [rider,islands,gulls,sea]=await Promise.all([
-        load(`/monster-surf/characters/M${monster}-surf.png`),load('/monster-surf/islands-native-v4.png'),
-        load('/monster-surf/gulls-atlas.png'),load(INKFIN_ATLAS_URL),
-      ]);
-      const sprites=[];sprites[monster]=rider;
-      const renderer=createSurfRenderer(canvas,sprites,islands,gulls,sea);
+      const renderer=createSurfRenderer(canvas);
       const initial=startSurf(monster);
       let lastRecorded=-1;
       const render=now=>{

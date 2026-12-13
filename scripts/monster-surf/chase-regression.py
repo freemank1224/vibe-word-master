@@ -103,6 +103,7 @@ def fit():
       return {width:innerWidth,height:innerHeight,overflow:document.documentElement.scrollWidth>innerWidth,
         cards:[...document.querySelectorAll('.ms-dashboard>div')].map(bounds),
         ocean:bounds(document.querySelector('.ms-ocean')),canvas:bounds(document.querySelector('canvas')),
+        task:bounds(document.querySelector('.ms-task-card')),
         input:bounds(document.querySelector('#ms-answer')),meaning:bounds(document.querySelector('#ms-word-meaning')),
         replayAccessible:(()=>{const e=document.querySelector('.ms-listen'),r=e.getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('button')===e})(),
         cursor:getComputedStyle(document.querySelector('canvas')).cursor,
@@ -112,13 +113,25 @@ def fit():
     assert layout['replayAccessible'] and layout['cursor'] != 'none', layout
     assert 'Playfair Display' in layout['family'], layout
     cards = layout['cards']
-    assert len(cards) == 3 and max(c['y'] for c in cards) - min(c['y'] for c in cards) < 1, layout
+    assert len(cards) == 2 and max(c['y'] for c in cards) - min(c['y'] for c in cards) < 1, layout
     assert max(c['bottom'] for c in cards) - min(c['bottom'] for c in cards) < 1, layout
-    assert abs(cards[0]['width'] - cards[2]['width']) < 1, layout
-    assert layout['input']['bottom'] <= cards[1]['bottom'], layout
-    canvas_state = state()['canvas']
+    assert abs(cards[0]['width'] - cards[1]['width']) < 1, layout
+    task = layout['task']
+    assert layout['ocean']['bottom'] <= task['y'] < task['bottom'] <= layout['height'], layout
+    for key in ['input', 'meaning']:
+        assert task['y'] <= layout[key]['y'] < layout[key]['bottom'] <= task['bottom'], layout
+    s = state()
+    assert s['assets'] == 'ready' and s['seaArtwork'] == 'ready', s
+    assert s['characterSource'] == 'vector:M' + s['monster'], s
+    assert js('performance.getEntriesByType("resource").every(({name})=>{const path=new URL(name).pathname;return !path.startsWith("/monster-surf/") || !path.toLowerCase().endsWith(".png")})') == 'true'
+    canvas_state = s['canvas']
     assert canvas_state['seaMonsterVisible'] == 'true', canvas_state
-    assert float(canvas_state['seaMonsterY']) + layout['canvas']['y'] >= cards[1]['bottom'], (canvas_state, layout)
+    # The center of the water is clear all the way to the top between the two panels.
+    x = float(canvas_state['seaMonsterX']) + layout['canvas']['x']
+    right = x + float(canvas_state['seaMonsterWidth'])
+    assert float(canvas_state['seaMonsterY']) >= 0, canvas_state
+    if x < cards[0]['right'] or right > cards[1]['x']:
+        assert float(canvas_state['seaMonsterY']) + layout['canvas']['y'] >= cards[0]['bottom'], (canvas_state, layout)
     assert 0 <= float(canvas_state['seaMonsterX']) < layout['canvas']['width'], canvas_state
     assert float(canvas_state['seaMonsterX']) + float(canvas_state['seaMonsterWidth']) <= layout['canvas']['width'], canvas_state
     assert float(canvas_state['seaMonsterY']) + float(canvas_state['seaMonsterHeight']) <= layout['canvas']['height'], canvas_state

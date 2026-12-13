@@ -1,11 +1,6 @@
 import type { Frame } from './planetGlobeArt.ts';
 
 const tau = Math.PI * 2;
-const stars = Array.from({ length: 224 }, (_, i) => ({
-  x: ((i * 353 + 131) % 997) / 997,
-  y: ((i * i * 163 + i * 97 + 57) % 983) / 983,
-}));
-
 function glow(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, color: string) {
   const g = ctx.createRadialGradient(x, y, 0, x, y, radius);
   g.addColorStop(0, color);
@@ -21,60 +16,83 @@ function disc(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, in
   ctx.fill();
 }
 
-function starfield(ctx: CanvasRenderingContext2D, w: number, h: number, { cx, cy, radius: r }: Frame) {
-  ctx.fillStyle = '#080c20';
-  ctx.fillRect(0, 0, w, h);
-  glow(ctx, w * .18, h * .22, w * .56, '#174d73a6');
-  glow(ctx, w * .87, h * .73, w * .55, '#49267e8c');
-  for (let i = 0; i < stars.length; i++) {
-    const x = stars[i].x * w, y = stars[i].y * h;
+// Seeded dust and luminous knots follow a diagonal band. Compute their locations once
+// so the galaxy stays fixed when the planet spins or the camera zooms.
+function galaxyPoints() {
+  let state = 8631;
+  const random = () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const scatter = () => random() + random() + random() - 1.5;
+  return Array.from({ length: 3500 }, (_, i) => {
+    const x = random();
+    const spine = .82 - .64 * x + .025 * Math.sin(18 * x) + .009 * Math.cos(51 * x);
+    const lane = i % 4 === 0 ? .04 : -.028;
+    const y = i % 5 === 0 ? random() : spine + lane + scatter() * (.03 + random() * .15);
+    return { x, y, strength: random() };
+  });
+}
+const galaxy = galaxyPoints();
+
+function starfield(ctx: CanvasRenderingContext2D, w: number, h: number, { cx, cy, radius: r }: Frame, mini: boolean) {
+  if (mini) ctx.clearRect(0, 0, w, h);
+  else {
+    ctx.fillStyle = '#07091d';
+    ctx.fillRect(0, 0, w, h);
+    glow(ctx, w * .12, h * .43, w * .53, '#1645737d');
+    glow(ctx, w * .9, h * .48, w * .53, '#4a2d887a');
+  }
+  const size = Math.min(w, h);
+  // Soft blue and violet clouds on either side of a darker dust lane.
+  for (let i = 0; i < 260; i++) {
+    const p = galaxy[i];
+    const x = p.x * w, y = p.y * h;
+    const radius = size * (.019 + .132 * p.strength);
+    if ((x - cx) ** 2 + (y - cy) ** 2 < (r - radius) ** 2) continue;
+    const color = i % 5 === 0 ? '#342b811a' : i % 4 === 0 ? '#ba6dfa40' :
+      i % 3 === 0 ? '#b4dfff36' : x < cx ? '#269dff30' : '#6861ef44';
+    glow(ctx, x, y, radius, color);
+  }
+  // Break the luminous band with a winding dust lane and a thin trail of young stars.
+  for (let i = 0; i < 230; i++) {
+    const u = i / 230, x = u * w;
+    const jitter = (galaxy[i + 10].strength - .5) * .027;
+    const y = h * (.82 - .64 * u + .023 * Math.sin(18 * u) + .006 * Math.cos(112 * u) + jitter);
+    if ((x - cx) ** 2 + (y - cy) ** 2 < (r - size * .07) ** 2) continue;
+    const strength = galaxy[i].strength;
+    glow(ctx, x, y - h * (.025 + .02 * strength), size * (.012 + .036 * strength), '#ceefff2a');
+    glow(ctx, x, y + h * .005, size * (.013 + .033 * strength), '#0d0f3a32');
+  }
+  const density = mini ? 900 : galaxy.length;
+  for (let i = 0; i < density; i++) {
+    const p = galaxy[i], x = p.x * w, y = p.y * h;
     if ((x - cx) ** 2 + (y - cy) ** 2 < r ** 2) continue;
-    const bright = i % 9 === 0;
-    disc(ctx, x, y, bright ? 1.15 : .68, bright ? '#b6e5ff' : '#b2d0ff82');
-    if (i % 18 === 0) {
-      glow(ctx, x, y, 10, '#6edcffa8');
-      ctx.fillStyle = '#ddfaffcc';
-      ctx.fillRect(x - .5, y - 4, 1, 8);
-      ctx.fillRect(x - 3, y - .5, 6, 1);
+    const d = (mini ? .42 : .54) + p.strength ** 4 * (mini ? .65 : 1.3);
+    if (i % 101 === 0) {
+      glow(ctx, x, y, 12 * d, '#8ecaff7d');
+      ctx.fillStyle = '#eeffffdd';
+      ctx.fillRect(x - .5, y - 4 * d, 1, 8 * d);
+      ctx.fillRect(x - 3 * d, y - .5, 6 * d, 1);
+    } else {
+      ctx.fillStyle = p.strength > .83 ? '#e8faffd9' : i % 2 ? '#bdd7ff9c' : '#ffa7e68f';
+      ctx.fillRect(x, y, d, d);
     }
   }
-}
-
-// Draw the far side of the orbit first so neither a track nor a moon covers a territory.
-function orbit(ctx: CanvasRenderingContext2D, { cx, cy, radius: r }: Frame, mini: boolean) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(-.44);
-  const a = r * 1.32, b = r * .38;
-  ctx.beginPath();
-  ctx.ellipse(0, 0, a, b, 0, 0, tau);
-  ctx.moveTo(a * 1.055, 0);
-  ctx.ellipse(0, 0, a * 1.055, b * 1.09, 0, 0, tau);
-  ctx.strokeStyle = '#96ceff42';
-  ctx.lineWidth = .9;
-  ctx.stroke();
-  const x = a * Math.cos(.54), y = -b * Math.sin(.54), m = Math.max(4, r * .043);
-  glow(ctx, x, y, m * 2.6, '#ac96ff66');
-  const moon = ctx.createRadialGradient(x - .45 * m, y - .65 * m, 0, x, y, m);
-  moon.addColorStop(0, '#effaff');
-  moon.addColorStop(.45, '#b5bcff');
-  moon.addColorStop(.86, '#5854aa');
-  moon.addColorStop(1, '#36356e');
-  disc(ctx, x, y, m, moon);
-  if (!mini) {
-    disc(ctx, x - m * .37, y - m * .12, m * .19, '#3d419559');
-    disc(ctx, x + m * .3, y + m * .25, m * .27, '#3d419570');
-    glow(ctx, -x, -y, 13, '#59e7ff99');
-    disc(ctx, -x, -y, 2.4, '#c1ffff');
+  if (mini) {
+    // The preview is transparent over the calendar. Fade the dust into the card at all four edges.
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-in';
+    for (const fade of [ctx.createLinearGradient(0, 0, w, 0), ctx.createLinearGradient(0, 0, 0, h)]) {
+      fade.addColorStop(0, '#0000'); fade.addColorStop(.15, '#000');
+      fade.addColorStop(.85, '#000'); fade.addColorStop(1, '#0000');
+      ctx.fillStyle = fade;
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.restore();
   }
-  ctx.restore();
 }
 
 function renderSky(ctx: CanvasRenderingContext2D, w: number, h: number, f: Frame, mini: boolean) {
   const { cx, cy, radius: r } = f;
-  if (mini) ctx.clearRect(0, 0, w, h);
-  else starfield(ctx, w, h, f);
-  orbit(ctx, f, mini);
+  starfield(ctx, w, h, f, mini);
 
   const atmosphere = ctx.createRadialGradient(cx, cy, r, cx, cy, r * 1.17);
   atmosphere.addColorStop(0, '#70beffad');

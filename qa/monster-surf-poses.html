@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Monster Surf · 42 action frames · Development QA</title>
+    <title>Monster Surf · 42 vector poses · Development QA</title>
     <style>
       * { box-sizing: border-box; }
       html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
@@ -12,6 +12,13 @@
       h1 { margin: 0; color: #00e6f6; font-size: 16px; }
       #status { color: #25e578; }
       main { height: calc(100% - 31px); display: grid; grid-template-columns: 88px repeat(7, minmax(0, 1fr)); grid-template-rows: 24px repeat(6, minmax(0, 1fr)); gap: 5px; }
+      /* Keep the seven canvases pixel-aligned so the browser never stretches a column. */
+      @supports (width: round(down, 1.5px, 1px)) {
+        main {
+          grid-template-columns: 88px repeat(7, round(down, (100% - 88px - 7 * 5px) / 7, 1px));
+          grid-template-rows: 24px repeat(6, round(down, (100% - 24px - 6 * 5px) / 6, 1px));
+        }
+      }
       .column, .row { display: grid; place-items: center; border: 1px solid #33364b; border-radius: 6px; background: #1e2238; font-weight: bold; }
       .row { text-align: center; color: #b6b9d0; font-size: 11px; }
       figure { min-height: 0; min-width: 0; position: relative; margin: 0; overflow: hidden; border: 1px solid #484d65; border-radius: 7px; background: #68d5e1; }
@@ -21,8 +28,8 @@
   </head>
   <body>
     <header>
-      <h1>MONSTER SURF — 7 CHARACTERS × 6 REAL ACTION FRAMES</h1>
-      <span id="status">Loading original generated sheets…</span>
+      <h1>MONSTER SURF — 7 CHARACTERS × 6 VECTOR POSES</h1>
+      <span id="status">Rendering vector poses…</span>
     </header>
     <main id="gallery" aria-label="Every character and surfing pose"></main>
     <script type="module">
@@ -31,6 +38,7 @@
 
       const gallery = document.querySelector('#gallery');
       const status = document.querySelector('#status');
+      const reduced = new URL(location.href).searchParams.has('reduced');
       const days = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
       const actions = [
         { pose: 'straight', label: 'STRAIGHT\nCROUCH', phase: 'surfing', vx: 0 },
@@ -64,18 +72,14 @@
       }
       window.__SURF_POSE_QA = { ready: false, count: cases.length, results: [] };
       try {
-        const sprites = await Promise.all(days.map(async (_, id) => {
-          const image = new Image(); image.src = `/monster-surf/characters/M${id}-surf.png`;
-          await image.decode(); return image;
-        }));
         const renderers = cases.map(({ canvas, action, monster }) => {
-          const renderer = createSurfRenderer(canvas, sprites);
+          const renderer = createSurfRenderer(canvas);
           const state = { ...startSurf(monster), phase: action.phase, vx: action.vx,
-            elapsedMs: 1050, phaseMs: 180, items: [], obstacles: [], correct: 0 };
+            elapsedMs: 1050, phaseMs: action.phase === 'sinking' ? 420 : 180, items: [], obstacles: [], correct: 0 };
           return { canvas, renderer, state, action, monster };
         });
         const render = () => {
-          for (const { renderer, state } of renderers) renderer.render(state, true);
+          for (const { renderer, state } of renderers) renderer.render(state, reduced);
           const results = renderers.map(({ canvas, action, monster }) => {
             const bounds = { x: Number(canvas.dataset.riderX), y: Number(canvas.dataset.riderY),
               width: Number(canvas.dataset.riderWidth), height: Number(canvas.dataset.riderHeight) };
@@ -87,7 +91,7 @@
               pass: visible && contained && canvas.dataset.surfPose === action.pose && canvas.dataset.surfCharacter === String(monster) };
           });
           window.__SURF_POSE_QA = { ready: true, count: cases.length, passed: results.filter(result => result.pass).length, results };
-          status.textContent = `${window.__SURF_POSE_QA.passed} / ${cases.length} poses verified · ${innerWidth} × ${innerHeight} · real sprite bounds`;
+          status.textContent = `${window.__SURF_POSE_QA.passed} / ${cases.length} poses verified · ${innerWidth} × ${innerHeight} · rider bounds`;
         };
         requestAnimationFrame(render);
         window.addEventListener('resize', render);

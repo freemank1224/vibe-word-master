@@ -152,7 +152,8 @@ def fit(stage):
         assert result['card']['top'] >= result['ocean']['top'], result
         assert result['card']['bottom'] <= result['ocean']['bottom'], result
     if result['question']:
-        assert result['question']['bottom'] < result['ocean']['top'] + result['ocean']['height'] * .55, result
+        assert result['ocean']['bottom'] <= result['question']['top'], result
+        assert result['question']['top'] <= result['input']['top'] < result['input']['bottom'] <= result['question']['bottom'], result
     record(stage, result)
 
 

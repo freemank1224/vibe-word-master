@@ -42,7 +42,7 @@ function view(state: SurfState,width=1318,height=596) {
 }
 for(const scenario of scenarios){
   test(`real renderer follower sweeps safely around ${scenario.name} on all desktop sizes`,()=>{
-    for(const [width,height] of [[1318,596],[1392,728],[1872,908]]){
+    for(const [width,height] of [[1316,497],[1390,583],[1854,736],[1318,596],[1392,728],[1872,908]]){
       const renderer=createSeaMonsterRenderer(context);
       let previous:Point|undefined; let detours=0; let minimum=Infinity;
       let previousFootprint={rx:0,ry:0};

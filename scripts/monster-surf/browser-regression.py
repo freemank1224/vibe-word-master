@@ -20,16 +20,39 @@ def until(test,timeout=90):
  raise AssertionError(s)
 def phase(name):return until(lambda s:s['phase']==name)
 def shot(name):browse('screenshot',f'/tmp/surf-{VERSION}-{name}.png','--viewport')
+def check_vector_artwork():
+ s=state()
+ assert s['assets']=='ready' and s['seaArtwork']=='ready',s
+ assert s['characterSource']=='vector:M'+s['monster'],s
+ images=json.loads(js('''JSON.stringify(performance.getEntriesByType("resource")
+   .map(e=>new URL(e.name).pathname)
+   .filter(path=>path.startsWith("/monster-surf/") && path.toLowerCase().endsWith(".png")))'''))
+ assert not images,images
+
 def fit():
- r=json.loads(js('JSON.stringify({width:innerWidth,height:innerHeight,overflow:document.documentElement.scrollWidth>innerWidth,arena:document.querySelector(".ms-ocean").getBoundingClientRect().bottom,taskTop:document.querySelector(".ms-task-card")?.getBoundingClientRect().top,inputBottom:document.querySelector("#ms-answer")?.getBoundingClientRect().bottom,seaTop:document.querySelector(".ms-ocean").getBoundingClientRect().top,seaHeight:document.querySelector(".ms-ocean").getBoundingClientRect().height,cursor:getComputedStyle(document.querySelector("canvas")).cursor,pointerLock:!!document.pointerLockElement})'))
- assert not r['overflow'] and r['arena']<=r['height'] and r['cursor']!='none' and not r['pointerLock'],r
- if r.get('inputBottom'):assert r['inputBottom']<r['seaTop']+r['seaHeight']*.4,r
- panels=json.loads(js('JSON.stringify([...document.querySelectorAll(".ms-dashboard > div")].map(e=>{const r=e.getBoundingClientRect();return {top:r.top,bottom:r.bottom,width:r.width}}))'))
- if panels:
-  assert len(panels)==3 and max(p['top'] for p in panels)-min(p['top'] for p in panels)<1 and max(p['bottom'] for p in panels)-min(p['bottom'] for p in panels)<1,panels
-  assert abs(panels[0]['width']-panels[2]['width'])<1,panels
- trace.append({'check':'three-panels-aligned','panels':panels})
- trace.append({'check':'desktop-fit-top-input-pointer',**r})
+ r=json.loads(js('''JSON.stringify((()=>{
+   const box=el=>el?.getBoundingClientRect();
+   const rect=sel=>box(document.querySelector(sel));
+   return {width:innerWidth,height:innerHeight,phase:document.querySelector('.ms-app').dataset.phase,
+     overflow:document.documentElement.scrollWidth>innerWidth||document.documentElement.scrollHeight>innerHeight,
+     ocean:rect('.ms-ocean'),task:rect('.ms-task-card'),input:rect('#ms-answer'),meaning:rect('#ms-word-meaning'),
+     panels:[...document.querySelectorAll('.ms-dashboard > div')].map(box),
+     cursor:getComputedStyle(document.querySelector('canvas')).cursor,pointerLock:!!document.pointerLockElement};
+ })())'''))
+ assert not r['overflow'] and r['ocean']['bottom']<=r['height'] and r['cursor']!='none' and not r['pointerLock'],r
+ if r['phase'] not in ('ready','over'):
+  assert r.get('task') and r.get('input') and r.get('meaning'),r
+  assert r['ocean']['bottom']<=r['task']['top']<r['task']['bottom']<=r['height'],r
+  for key in ['input','meaning']:
+   assert r['task']['top']<=r[key]['top']<r[key]['bottom']<=r['task']['bottom'],r
+  assert len(r['panels'])==2,r
+  left,right=r['panels']
+  assert left['right']<r['width']/2<right['left'],r
+  for prop in ['top','bottom','width']:
+   assert abs(left[prop]-right[prop])<1,r
+  assert r['ocean']['top']<=left['top']<left['bottom']<=r['ocean']['bottom'],r
+ check_vector_artwork()
+ trace.append({'check':'two-hud-panels-input-below-ocean',**r})
 def fill(text):
  until(lambda s:s.get('audioReady')=='true',35)
  browse('fill','#ms-answer',text)
@@ -52,14 +75,13 @@ browse('viewport','1366x768');reload()
 if js('document.querySelector(".ms-site-actions button").textContent')=='EN':browse('click','.ms-site-actions button')
 assert js('document.querySelectorAll("[data-monster-choice]").length')=='0'
 assert state()['monster']==js('new Date().getDay()')
-initial_images=json.loads(js('JSON.stringify(performance.getEntriesByType("resource").map(e=>e.name).filter(n=>/characters\\/M[0-6]-surf\\.png/.test(n)))'))
-assert len(initial_images)==1,initial_images
-trace.append({'check':'only-today-character-downloaded','images':initial_images})
+check_vector_artwork()
 js('window.__RealDate=Date;"clock saved"')
 for day in range(7):
  js(f'window.__surfTestNow=new window.__RealDate(2026,9,{25}+{day},12).getTime();window.Date=class extends window.__RealDate{{constructor(...args){{super(...(args.length?args:[window.__surfTestNow]))}}static now(){{return window.__surfTestNow}}}};window.dispatchEvent(new Event("focus"));"calendar changed"')
  until(lambda s:s['monster']==str(day) and s['assets']=='ready')
  assert js('document.querySelector("canvas").dataset.surfCharacter')==str(day)
+ check_vector_artwork()
  record('calendar-weekday-'+str(day))
 js('window.Date=window.__RealDate;window.dispatchEvent(new Event("focus"));"clock restored"')
 until(lambda s:s['monster']==js('new Date().getDay()') and s['assets']=='ready')
@@ -140,6 +162,7 @@ time.sleep(.18);shot('sinking-en-1440');phase('over');shot('over-en-1440')
 browse('click','.ms-result .ms-primary');phase('ready')
 browse('click','.ms-start-card .ms-primary');until(lambda s:s['phase']=='surfing' and s.get('audioReady')=='true')
 s=record('restart-reset');assert s['hits']=='0' and s['correct']=='0' and s['magnet']=='1.0000'
+check_vector_artwork()
 browse('press','Escape')
 Path(f'/tmp/monster-surf-{VERSION}-browser-regression.json').write_text(json.dumps({'ok':True,'trace':trace,'audio':audio},ensure_ascii=False,indent=2))
 print(f'ALL {VERSION.upper()} BROWSER CHECKS PASSED',flush=True)

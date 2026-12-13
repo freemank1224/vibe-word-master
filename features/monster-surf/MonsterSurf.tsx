@@ -21,25 +21,6 @@ import { SurfRunReview } from './SurfRunReview';
 import { buildSurfRunReview } from './runReview';
 import type { SurfRenderer, SurfState, SurfWord } from './types';
 
-const surfImageCache = new Map<string, Promise<HTMLImageElement>>();
-
-function loadSurfImage(source: string): Promise<HTMLImageElement> {
-  const cached = surfImageCache.get(source);
-  if (cached) return cached;
-  const pending = (async () => {
-    const image = new Image();
-    image.decoding = 'async';
-    image.src = source;
-    await image.decode();
-    return image;
-  })();
-  surfImageCache.set(source, pending);
-  void pending.catch(() => {
-    if (surfImageCache.get(source) === pending) surfImageCache.delete(source);
-  });
-  return pending;
-}
-
 function Icon({ name, size = 20 }: { name: 'coin' | 'crystal' | 'heart' | 'sound' | 'pause' | 'play' | 'wave' | 'arrow' | 'magnet' | 'restart' | 'bird'; size?: number }) {
   const paths = {
     coin: <><circle cx="12" cy="12" r="9"/><path d="m12 6 4 6-4 6-4-6z"/></>,
@@ -90,14 +71,6 @@ export default function MonsterSurf() {
   const [reduced, setReduced] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
   const settings = useRef({ sound, reduced });
   settings.current = { sound, reduced };
-  const [assets, setAssets] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [assetAttempt, setAssetAttempt] = useState(0);
-  const loadedMonster = useRef<number | null>(null);
-  const sceneImages = useRef<{ sprites: HTMLImageElement[]; islands: HTMLImageElement; gulls: HTMLImageElement } | null>(null);
-  const seaMonsterImage = useRef<HTMLImageElement | undefined>(undefined);
-  const [seaArtwork, setSeaArtwork] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [seaArtworkAttempt, setSeaArtworkAttempt] = useState(0);
-  const pendingStart = useRef(false);
   const [speech, setSpeech] = useState<'idle' | 'loading' | 'played' | 'error'>('idle');
   const speechRequest = useRef(0);
   const spokenCheckpoint = useRef(-1);
@@ -161,7 +134,6 @@ export default function MonsterSurf() {
   const startLoadedRun = useCallback(async (monsterId: number) => {
     if (starting.current) return;
     starting.current = true;
-    pendingStart.current = false;
     const abort = new AbortController(); launchAbort.current = abort;
     try {
       const next = await sessionRef.current.begin(monsterId, modeFromSlider(modeValueRef.current), async (deck, mode, checkpoint) => {
@@ -182,14 +154,13 @@ export default function MonsterSurf() {
       setPreload(null);
       settlingRun.current = null;
       lastEvent.current = next.eventId; spokenCheckpoint.current = -1; heardCheckpoint.current = -1; lastTime.current = performance.now();
-      // A saved ride can retain yesterday's surfer. Wait for its artwork before resuming.
-      const mustPause = document.hidden || !document.hasFocus() || loadedMonster.current !== next.monster;
+      const mustPause = document.hidden || !document.hasFocus();
       apply(mustPause ? pauseSurf(next) : next);
       requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
     } finally { starting.current = false; if (launchAbort.current === abort) launchAbort.current = null; }
   }, [apply]);
   const cancelPreparation = () => {
-    launchAbort.current?.abort(); recordings.current?.abort(); pendingStart.current = false; setPreload(null);
+    launchAbort.current?.abort(); recordings.current?.abort(); setPreload(null);
   };
   const begin = () => {
     if (!['ready', 'over'].includes(state.current.phase)) return;
@@ -198,81 +169,27 @@ export default function MonsterSurf() {
       || (state.current.phase === 'over' && !current.result)))) return;
     stopSpeech(); audio.current?.unlock();
     const today = getDailySurfMonster();
-    if (today !== state.current.monster) {
-      pendingStart.current = true;
-      setAssets('loading');
-      apply(createSurfState(today));
-      return;
-    }
-    if (assets !== 'ready' || loadedMonster.current !== today) {
-      pendingStart.current = true;
-      if (assets === 'error') setAssetAttempt(attempt => attempt + 1);
-      return;
-    }
     void startLoadedRun(today);
   };
   const pause = () => {
     apply(pauseSurf(state.current)); stopSpeech(); audio.current?.stopEffects();
   };
   const resume = () => {
-    if (assets !== 'ready' || (!sessionRef.current.practice && (sessionRef.current.status !== 'ready'
-      || sessionRef.current.errorCode?.includes('storage')))) return;
+    if (!sessionRef.current.practice && (sessionRef.current.status !== 'ready'
+      || sessionRef.current.errorCode?.includes('storage'))) return;
     lastTime.current = performance.now(); audio.current?.unlock();
     const next = resumeSurf(state.current); apply(next);
     if (canListen(next.phase)) { playPrompt(); focusInput(); }
   };
   controls.current = { begin, pause, resume, replay: () => playPrompt() };
 
-  const rebuildRenderer = useCallback(() => {
-    if (!canvas.current || !sceneImages.current) return;
-    const { sprites, islands, gulls } = sceneImages.current;
-    renderer.current?.destroy();
-    renderer.current = createSurfRenderer(canvas.current, sprites, islands, gulls, seaMonsterImage.current);
-    renderer.current.render(state.current, settings.current.reduced);
+  useEffect(() => {
+    if (!canvas.current) return;
+    const scene = createSurfRenderer(canvas.current);
+    renderer.current = scene;
+    scene.render(state.current, settings.current.reduced);
+    return () => { scene.destroy(); renderer.current = null; };
   }, []);
-
-  useEffect(() => {
-    let disposed = false;
-    setSeaArtwork('loading');
-    // The chase is preloaded independently so the daily rider can start immediately.
-    void loadSurfImage('/monster-surf/inkfin-atlas-v6.png').then(image => {
-      if (disposed) return;
-      seaMonsterImage.current = image;
-      setSeaArtwork('ready');
-      rebuildRenderer();
-    }).catch(() => { if (!disposed) setSeaArtwork('error'); });
-    return () => { disposed = true; };
-  }, [seaArtworkAttempt, rebuildRenderer]);
-
-  useEffect(() => {
-    let disposed = false;
-    const monsterId = view.monster;
-    setAssets('loading');
-    // Load one weekday rider; shared scenery and previously seen days reuse decoded images.
-    void Promise.all([
-      loadSurfImage(`/monster-surf/characters/M${monsterId}-surf.png`),
-      loadSurfImage('/monster-surf/islands-native-v4.png'),
-      loadSurfImage('/monster-surf/gulls-atlas.png'),
-    ]).then(([rider, islands, gulls]) => {
-      if (disposed || !canvas.current) return;
-      const sprites = new Array<HTMLImageElement>(7);
-      sprites[monsterId] = rider;
-      sceneImages.current = { sprites, islands, gulls };
-      rebuildRenderer();
-      loadedMonster.current = monsterId;
-      setAssets('ready');
-      if (pendingStart.current && ['ready', 'over'].includes(state.current.phase)) {
-        const today = getDailySurfMonster();
-        if (today === monsterId) void startLoadedRun(today);
-        else { setAssets('loading'); apply(createSurfState(today)); }
-      }
-    }).catch(() => { if (!disposed) setAssets('error'); });
-    return () => {
-      disposed = true;
-      loadedMonster.current = null; sceneImages.current = null;
-      renderer.current?.destroy(); renderer.current = null;
-    };
-  }, [view.monster, assetAttempt, apply, startLoadedRun, rebuildRenderer]);
 
   useEffect(() => {
     // Recorded assets first; the tiny-voca synthesized Blob URL is the final
@@ -362,7 +279,7 @@ export default function MonsterSurf() {
     const previous = previousAccount.current;
     previousAccount.current = session.accountId;
     if (session.practice || previous === null || previous === session.accountId) return;
-    pendingStart.current = false; settlingRun.current = null;
+    settlingRun.current = null;
     launchAbort.current?.abort(); recordings.current?.abort(); setPreload(null);
     spokenCheckpoint.current = -1; speechRequest.current += 1;
     audio.current?.stopSpeech(); audio.current?.stopEffects(); setSpeech('idle');
@@ -376,7 +293,7 @@ export default function MonsterSurf() {
     // A retried receipt belongs to its saved ride, never to a new ride in progress.
     shownRecoveredRuns.current.add(runId);
     if (state.current.phase !== 'ready' || starting.current) return;
-    pendingStart.current = false; settlingRun.current = runId;
+    settlingRun.current = runId;
     lastEvent.current = recovered.eventId; spokenCheckpoint.current = -1;
     speechRequest.current += 1; lastTime.current = performance.now();
     audio.current?.stopSpeech(); audio.current?.stopEffects(); setSpeech('idle');
@@ -392,7 +309,7 @@ export default function MonsterSurf() {
   }, [view.phase, view.elapsedMs, session.run?.id, session.practice, session.result, session.busy]);
 
   const monster = SURF_MONSTERS[view.monster] ?? SURF_MONSTERS[1];
-  const taskOpen = ['surfing', 'hurt', 'cleared'].includes(view.phase);
+  const inRide = view.phase !== 'ready' && view.phase !== 'over';
   const promptReady = heardCheckpoint.current === view.checkpoint;
   const word = currentSurfWord(view);
   const review = useMemo(() => buildSurfRunReview(view.deck, session.attempts, view.checkpoint), [view.deck, session.attempts, view.checkpoint]);
@@ -456,7 +373,7 @@ export default function MonsterSurf() {
   const summary = session.selection?.summary;
   const noWords = !session.practice && session.status === 'ready' && !resumable && !session.selection?.deck.length;
   const insufficient = !session.practice && !resumable && session.balance !== null && session.balance < 1;
-  const canStart = assets === 'ready' && !session.busy && preload?.status !== 'loading' && (session.practice || session.status === 'ready') && !noWords && !insufficient;
+  const canStart = !session.busy && preload?.status !== 'loading' && (session.practice || session.status === 'ready') && !noWords && !insufficient;
   const canRestart = canStart && (session.practice || Boolean(session.result));
   const settlement = session.result?.run;
   const errorMessage = !session.errorCode ? '' : session.errorCode === 'insufficient_balance'
@@ -475,52 +392,26 @@ export default function MonsterSurf() {
     apply({ ...state.current, phase: 'over', resumePhase: null, phaseMs: 0, feedback: 'over' });
   };
 
-  return <div data-ui-sound-muted={!sound || undefined} className="ms-app" data-preload-status={preload?.status ?? "idle"} data-preload-loaded={preload?.loaded ?? 0} data-preload-total={preload?.total ?? 0} data-deck-size={view.deck.length} data-run-mode={session.run?.mode?.kind ?? (modeValue === 51 ? "endless" : "fixed")} data-session-status={session.status} data-practice={session.practice} data-wallet-balance={session.balance ?? undefined} data-audio-status={speech} data-audio-ready={promptReady} data-learning-sync={session.learningSyncing ? 'syncing' : session.learningPending ? 'pending' : 'synced'} data-settlement={session.result ? 'settled' : session.busy === 'settle' ? 'pending' : 'none'} data-crystals={view.coins} data-reduced-motion={reduced} data-phase={view.phase} data-assets={assets} data-monster={view.monster} data-character-source={`/monster-surf/characters/M${view.monster}-surf.png`} data-hits={view.hits} data-correct={view.correct} data-checkpoint={view.checkpoint} data-coins={view.coins} data-distance={Math.floor(view.distance)} data-x={view.x.toFixed(3)} data-vx={view.vx.toFixed(6)} data-elapsed-ms={view.elapsedMs.toFixed(3)} data-streak={view.streak} data-speed={earnedSpeedMultiplier.toFixed(2)} data-current-speed={currentSpeedMultiplier.toFixed(2)} data-magnet={magnetMultiplier.toFixed(4)} data-navigation={view.navigation} data-target-x={view.targetX?.toFixed(1)} data-invulnerable={Math.round(view.invulnerableMs)} data-chase-phase={chase.phase} data-chase-mistakes={chase.mistakes} data-chase-streak={chase.escapeStreak} data-chase-gap={chase.gap.toFixed(1)} data-chase-target-gap={chase.targetGap.toFixed(1)} data-chase-boost={Math.round(chase.boostMs)} data-chase-phase-ms={Math.round(chase.phaseMs)} data-chase-action={chase.action} data-sea-artwork={seaArtwork}>
+  return <div data-ui-sound-muted={!sound || undefined} className="ms-app" data-preload-status={preload?.status ?? "idle"} data-preload-loaded={preload?.loaded ?? 0} data-preload-total={preload?.total ?? 0} data-deck-size={view.deck.length} data-run-mode={session.run?.mode?.kind ?? (modeValue === 51 ? "endless" : "fixed")} data-session-status={session.status} data-practice={session.practice} data-wallet-balance={session.balance ?? undefined} data-audio-status={speech} data-audio-ready={promptReady} data-learning-sync={session.learningSyncing ? 'syncing' : session.learningPending ? 'pending' : 'synced'} data-settlement={session.result ? 'settled' : session.busy === 'settle' ? 'pending' : 'none'} data-crystals={view.coins} data-reduced-motion={reduced} data-phase={view.phase} data-assets="ready" data-monster={view.monster} data-character-source={`vector:M${view.monster}`} data-hits={view.hits} data-correct={view.correct} data-checkpoint={view.checkpoint} data-coins={view.coins} data-distance={Math.floor(view.distance)} data-x={view.x.toFixed(3)} data-vx={view.vx.toFixed(6)} data-elapsed-ms={view.elapsedMs.toFixed(3)} data-streak={view.streak} data-speed={earnedSpeedMultiplier.toFixed(2)} data-current-speed={currentSpeedMultiplier.toFixed(2)} data-magnet={magnetMultiplier.toFixed(4)} data-navigation={view.navigation} data-target-x={view.targetX?.toFixed(1)} data-invulnerable={Math.round(view.invulnerableMs)} data-chase-phase={chase.phase} data-chase-mistakes={chase.mistakes} data-chase-streak={chase.escapeStreak} data-chase-gap={chase.gap.toFixed(1)} data-chase-target-gap={chase.targetGap.toFixed(1)} data-chase-boost={Math.round(chase.boostMs)} data-chase-phase-ms={Math.round(chase.phaseMs)} data-chase-action={chase.action} data-sea-artwork="ready">
     <header className="ms-site-header"><a className="ms-brand" href="/" aria-label="Vocab Monster"><img src="/monsterImages/home-logo.webp" alt="" width="44" height="44"/><span>VOCAB MONSTER</span></a><span className="ms-edition">{session.practice ? t('免费试玩', 'FREE PRACTICE') : t('听写冲浪', 'DICTATION SURF')}</span><div className="ms-site-actions">{!session.practice && session.balance !== null && <span className="ms-wallet" title={t('账户金币余额', 'Account coin balance')}><Icon name="coin" size={17}/><b>{session.balance}</b></span>}<button onClick={() => { toggleLanguage(); if (canListen(state.current.phase)) focusInput(); }}>{isZh ? 'EN' : '中文'}</button><a href="/">{t('返回网站', 'Back to site')} <Icon name="arrow" size={16}/></a></div></header>
     <main className="ms-main">
-      <div className="ms-title-row"><div className="ms-title"><h1>{t('怪兽冲浪', 'MONSTER SURF')}</h1>{chaseShown ? <div className={`ms-chase-banner is-${chase.phase}`}><strong>{chaseTitle}</strong><span>{chaseRule}</span></div> : <span>{t('听写掌舵，乘风逐浪。', 'Your words. Your waves.')}</span>}</div><div className="ms-options">{seaArtwork === 'error' && <button className="ms-sea-art-retry" onClick={() => { setSeaArtworkAttempt(n => n + 1); if (canListen(view.phase)) focusInput(); }} title={t('海妖插画加载失败，当前显示简化形象。点击重试。', 'Sea monster artwork did not load. A simplified creature is shown. Click to retry.')}><Icon name="restart" size={15}/>{t('重载海妖', 'Retry creature art')}</button>}<button data-ui-sound="off" aria-pressed={sound} onClick={() => { const next = !sound; setSound(next); if (audio.current) { audio.current.effectsEnabled = next; if (next) { audio.current.unlock(); playInteractionSound('select'); } } if (canListen(view.phase)) focusInput(); }}><Icon name="sound" size={17}/>{t(sound ? '音效开' : '音效关', sound ? 'SFX ON' : 'SFX OFF')}</button><button aria-pressed={reduced} onClick={() => { setReduced(!reduced); if (canListen(view.phase)) focusInput(); }}>{t('减少动态', 'Less motion')}</button></div></div>
+      <div className="ms-title-row"><div className="ms-title"><h1>{t('怪兽冲浪', 'MONSTER SURF')}</h1>{chaseShown ? <div className={`ms-chase-banner is-${chase.phase}`}><strong>{chaseTitle}</strong><span>{chaseRule}</span></div> : <span>{t('听写掌舵，乘风逐浪。', 'Your words. Your waves.')}</span>}</div><div className="ms-options"><button data-ui-sound="off" aria-pressed={sound} onClick={() => { const next = !sound; setSound(next); if (audio.current) { audio.current.effectsEnabled = next; if (next) { audio.current.unlock(); playInteractionSound('select'); } } if (canListen(view.phase)) focusInput(); }}><Icon name="sound" size={17}/>{t(sound ? '音效开' : '音效关', sound ? 'SFX ON' : 'SFX OFF')}</button><button aria-pressed={reduced} onClick={() => { setReduced(!reduced); if (canListen(view.phase)) focusInput(); }}>{t('减少动态', 'Less motion')}</button></div></div>
       <span className="ms-sr-only" role="status" aria-live="polite" aria-atomic="true">{chaseAnnouncement}</span>
       <section className={`ms-ocean${view.phase === 'hurt' ? ' is-hurt' : ''}`} aria-label={t('怪兽冲浪海域', 'Monster surfing ocean')}>
         <canvas data-ui-sound={canListen(view.phase) ? 'pointer' : undefined} ref={canvas} tabIndex={-1} aria-label={t('自动冲浪画面，正确字母引导怪兽避障和收集海晶', 'Automatic surf course. Correct letters guide your monster around islands and toward Sea Crystals.')} onPointerDown={event => {
           if (canListen(state.current.phase)) { event.preventDefault(); focusInput(); }
         }}/>
-        {view.phase !== 'ready' && <div className="ms-dashboard">
+        {inRide && <div className="ms-dashboard">
           <div className={`ms-navigation-hud${chaseShown ? ' has-chase' : ''}`} style={{ '--monster-color': monster.color } as React.CSSProperties}>
             <div className="ms-side-heading"><span>{t(`${monster.nameZh}伙伴`, `${monster.nameEn.toUpperCase()} SURFER`)}</span><Icon name="wave" size={22}/></div>
             <div className={`ms-speed${chase.boostMs > 0 ? ' is-boosted' : ''}`}><small>{chase.boostMs > 0 ? t('加速甩开！', 'ESCAPE BURST!') : t('冲浪速度', 'SURF SPEED')}</small><strong data-testid="surf-speed">{currentSpeedMultiplier.toFixed(2)}<i>×</i></strong></div>
+            <div className="ms-distance"><small>{t('航程', 'DISTANCE')}</small><strong>{Math.floor(view.distance)} <span>m</span></strong></div>
             {chaseShown && <div className={`ms-chase-distance${escapedSeaMonster ? ' is-safe' : chase.mistakes >= 2 ? ' is-close' : ''}`}>
               <div><small>{escapedSeaMonster ? t('已脱离追逐', 'CHASE CLEARED') : t('海妖距离', 'CHASER DISTANCE')}</small><strong>{Math.round(chase.gap)} <span>m</span></strong></div>
               <div className="ms-chase-distance-track" aria-hidden="true"><span style={{ width: `${Math.max(2, Math.min(100, chase.gap / 650 * 100))}%` }}/></div>
             </div>}
             <div className="ms-abilities"><span title={t('海晶吸附半径', 'Sea Crystal pickup radius')}><Icon name="magnet" size={16}/><b>{magnetLabel}×</b></span><span title={t('海鸥伙伴', 'Seagull companions')}><Icon name="bird" size={18}/><b>{view.correct}</b></span></div>
           </div>
-        {taskOpen && <div className={`ms-task-card${view.phase === 'cleared' ? ' is-correct' : ''}${view.phase === 'hurt' || view.navigation === 'locked' ? ' is-wrong' : ''}`}>
-          <div className="ms-task-heading"><div><div className="ms-task-kicker"><span className="ms-kicker">{t(`听写 ${String(view.checkpoint + 1).padStart(2, '0')}`, `DICTATION ${String(view.checkpoint + 1).padStart(2, '0')}`)}</span>{view.streak >= 2 && <span className="ms-combo" data-testid="surf-combo">{t('连对', 'COMBO')} ×{view.streak}</span>}</div><h2 id="ms-word-meaning" className="ms-word-meaning" lang="zh-CN" title={word.meaningZh}>{word.meaningZh}</h2></div><div className="ms-audio-row"><button data-ui-sound="off" className="ms-listen" onClick={() => playPrompt()} title={t('重听单词（Alt + R）', 'Replay word (Alt + R)')}><Icon name="sound" size={18}/>{speech === 'loading' ? t('播放中…', 'Playing…') : t('重听', 'Replay')}</button><button data-ui-sound="off" className="ms-slow" onClick={() => playPrompt(true)}>{t('慢速', 'Slow')}</button></div></div>
-          <form onSubmit={submit}>
-            <label className="ms-sr-only" htmlFor="ms-answer">{t('听写单词', 'Spell the word')}</label>
-            <LargeWordInput
-              variant="embedded"
-              inputRef={input}
-              id="ms-answer"
-              value={view.input}
-              onChange={value => apply(setSurfInput(state.current, value))}
-              onEnter={() => submit()}
-              onCompositionStart={() => { composing.current = true; }}
-              onCompositionEnd={() => { composing.current = false; }}
-              disabled={view.phase !== 'surfing' || !promptReady}
-              autoFocus={false}
-              manageFocus={false}
-              showWordBlocks
-              targetWord={word.answer}
-              status={view.phase === 'cleared' ? 'correct' : view.navigation === 'locked' ? 'wrong' : 'idle'}
-              placeholder={t('输入听到的单词', 'Type the word you hear')}
-              ariaInvalid={view.navigation === 'locked' || view.feedback === 'wrong'}
-              ariaDescribedBy="ms-word-meaning ms-answer-feedback"
-            />
-            <button data-ui-sound="off" className="ms-primary" type="submit" disabled={view.phase !== 'surfing' || !promptReady}>{t('确认', 'CHECK')} <span>↵</span></button>
-          </form>
-          <div className="ms-task-footer"><p id="ms-answer-feedback" className="ms-answer-feedback" role="status">{view.phase === 'cleared' ? chase.escapeStreak > 0 && (chaseActive || chase.phase === 'retreating') ? t(`加速甩开 · 连对 ${chase.escapeStreak} / 5 · 半径 ×1.5`, `Escape burst · Streak ${chase.escapeStreak} / 5 · Radius ×1.5`) : t('海晶吸附半径 ×1.5 · 海鸥 +1 · 速度提升', 'Radius ×1.5 · Seagull +1 · Speed up') : speech === 'error' ? t('词库录音加载失败，请点击重听；尚未听到本词时，航程会等待。', 'Recording unavailable. Click Replay; the ride waits until this word is heard.') : !promptReady ? t('正在加载词库录音，航程暂时等待…', 'Loading the project recording. Your ride is waiting…') : view.feedback === 'collision' ? t(`撞到岛屿 · 受伤 ${view.hits} / 3 · 新敲对字母修正航向`, `Island collision · Injuries ${view.hits} / 3 · Type a correct letter to steer`) : view.phase === 'hurt' || view.feedback === 'wrong' ? chaseActive ? t(`海妖逼近 ${chase.mistakes} / 3 · 连对已重置，修正拼写`, `Close call ${chase.mistakes} / 3 · Streak reset. Fix your spelling.`) : t(`受伤 ${view.hits} / 3 · 修正拼写，继续冲浪`, `Injuries ${view.hits} / 3 · Fix your spelling and ride on`) : view.feedback === 'empty' ? t('先输入听到的单词。', 'Type the word you heard first.') : navigationLabel}</p><span className={`ms-course-status is-${view.navigation}`} aria-hidden="true"><span/>{view.navigation === 'guided' ? t('航向已修正', 'COURSE SET') : view.navigation === 'locked' ? t('保持航向', 'HEADING HELD') : t('听写掌舵', 'TYPE TO STEER')}</span></div>
-        </div>}
           <div className={`ms-stat-group${chaseShown ? ' has-chase' : ''}`}>
             <div className="ms-stat-top"><div className="ms-stat ms-crystals"><small>{t('本局海晶', 'SEA CRYSTALS')}</small><strong><Icon name="crystal" size={22}/><span data-testid="surf-coins">{view.coins}</span></strong></div><button className="ms-pause" onClick={pause} disabled={!active} aria-label={t('暂停', 'Pause')}><Icon name="pause" size={20}/></button></div>
             {chaseShown && <div className="ms-chase-progress">
@@ -553,13 +444,11 @@ export default function MonsterSurf() {
           {noWords && <p className="ms-session-message" role="status">{t('还没有可听写的英文词。请先添加带中文释义的单词。', 'No playable English words yet. Add words with Chinese meanings first.')}</p>}
           {insufficient && <p className="ms-session-message" role="status">{t('余额不足 1 金币，可先免费试玩。', 'You need 1 coin to enter. Free practice is available below.')}</p>}
           {errorMessage && <p className="ms-session-message is-error" role="alert">{errorMessage}</p>}
-          {session.status === 'anonymous' && !session.practice ? <a className="ms-primary" href="/">{t('返回网站登录', 'SIGN IN ON THE WEBSITE')}<Icon name="arrow"/></a> : session.status === 'error' && !session.practice ? <button className="ms-primary" ref={primary} onClick={() => void session.refresh()} disabled={Boolean(session.busy)}>{t('重新连接', 'RECONNECT')}<Icon name="restart"/></button> : <button className="ms-primary" ref={primary} onClick={assets === 'error' ? () => setAssetAttempt(n => n + 1) : begin} disabled={assets !== 'error' && !canStart}>{session.busy === 'start' ? preload?.status === 'loading' ? t('录音准备中…', 'PREPARING RECORDINGS…') : t('正在开启航程…', 'STARTING YOUR RIDE…') : assets === 'loading' ? t('今日伙伴准备中…', 'YOUR SURFER IS GETTING READY…') : assets === 'error' ? t('重新加载', 'RELOAD') : session.status === 'loading' && !session.practice ? t('读取账户中…', 'LOADING YOUR ACCOUNT…') : resumable ? t('继续航程 · 无需再付费', 'RESUME · NO EXTRA FEE') : session.practice ? t('免费试玩', 'TRY A FREE RIDE') : t('花 1 金币，开始冲浪', 'START RIDE · 1 COIN')}<Icon name="arrow"/></button>}
+          {session.status === 'anonymous' && !session.practice ? <a className="ms-primary" href="/">{t('返回网站登录', 'SIGN IN ON THE WEBSITE')}<Icon name="arrow"/></a> : session.status === 'error' && !session.practice ? <button className="ms-primary" ref={primary} onClick={() => void session.refresh()} disabled={Boolean(session.busy)}>{t('重新连接', 'RECONNECT')}<Icon name="restart"/></button> : <button className="ms-primary" ref={primary} onClick={begin} disabled={!canStart}>{session.busy === 'start' ? preload?.status === 'loading' ? t('录音准备中…', 'PREPARING RECORDINGS…') : t('正在开启航程…', 'STARTING YOUR RIDE…') : session.status === 'loading' && !session.practice ? t('读取账户中…', 'LOADING YOUR ACCOUNT…') : resumable ? t('继续航程 · 无需再付费', 'RESUME · NO EXTRA FEE') : session.practice ? t('免费试玩', 'TRY A FREE RIDE') : t('花 1 金币，开始冲浪', 'START RIDE · 1 COIN')}<Icon name="arrow"/></button>}
           <div className="ms-start-links"><span>{t('自动转向 · Enter 确认', 'AUTO STEERING · ENTER TO CHECK')}</span><a href={session.practice ? '/monster-run.html' : '/monster-run.html?practice=1'}>{session.practice ? t('进入正式比赛', 'Play for rewards') : t('免费试玩', 'Free practice')}</a></div>
-          {assets === 'error' && <p className="ms-session-message is-error" role="alert">{t('冲浪素材加载失败，请重试。', 'Surf artwork could not load. Please retry.')}</p>}
         </div>}
-        {view.phase !== 'ready' && <div className="ms-distance">{Math.floor(view.distance)} <span>{t('米航程', 'm sailed')}</span></div>}
         {view.phase === 'sinking' && <div className="ms-sinking-note" role="status"><Icon name="wave" size={34}/><strong>{t('扑通！', 'SPLASH!')}</strong><span>{caughtBySeaMonster ? t('第 3 次答错，海妖追上了你。', 'Third miss. The sea monster caught you.') : t('累计 3 次受伤，落海了。', 'Three injuries. Overboard!')}</span></div>}
-        {view.phase === 'paused' && <div className="ms-modal-scrim"><div className="ms-modal" role="dialog" aria-modal="true" aria-labelledby="ms-paused" onKeyDown={trapFocus}><Icon name="pause" size={30}/><h2 id="ms-paused">{t('歇会儿，再乘浪。', 'TAKE A BREATHER.')}</h2><p>{t('航程、任务与生命都已保留。', 'Your course, task and lives are right here.')}</p>{errorMessage && <p className="ms-session-message is-error" role="alert">{errorMessage}</p>}{!session.practice && session.status === 'anonymous' ? <a className="ms-primary" href="/">{t('返回网站登录', 'SIGN IN ON THE WEBSITE')}<Icon name="arrow"/></a> : !session.practice && (session.status !== 'ready' || session.errorCode?.includes('storage')) ? <button className="ms-primary" ref={primary} onClick={() => void session.refresh()} disabled={Boolean(session.busy)}>{t('重新连接', 'RECONNECT')}<Icon name="restart" size={18}/></button> : <button className="ms-primary" ref={primary} onClick={resume} disabled={assets !== 'ready'}>{t('继续冲浪', 'KEEP SURFING')}<Icon name="play" size={18}/></button>}<button className="ms-secondary" onClick={endRide} disabled={!session.practice && session.status !== 'ready'}>{session.practice ? t('结束试玩', 'End practice') : t('结束航程并结算', 'End ride & settle')}</button><small>{t('Enter 或 Esc 继续', 'Enter or Esc to resume')}</small></div></div>}
+        {view.phase === 'paused' && <div className="ms-modal-scrim"><div className="ms-modal" role="dialog" aria-modal="true" aria-labelledby="ms-paused" onKeyDown={trapFocus}><Icon name="pause" size={30}/><h2 id="ms-paused">{t('歇会儿，再乘浪。', 'TAKE A BREATHER.')}</h2><p>{t('航程、任务与生命都已保留。', 'Your course, task and lives are right here.')}</p>{errorMessage && <p className="ms-session-message is-error" role="alert">{errorMessage}</p>}{!session.practice && session.status === 'anonymous' ? <a className="ms-primary" href="/">{t('返回网站登录', 'SIGN IN ON THE WEBSITE')}<Icon name="arrow"/></a> : !session.practice && (session.status !== 'ready' || session.errorCode?.includes('storage')) ? <button className="ms-primary" ref={primary} onClick={() => void session.refresh()} disabled={Boolean(session.busy)}>{t('重新连接', 'RECONNECT')}<Icon name="restart" size={18}/></button> : <button className="ms-primary" ref={primary} onClick={resume}>{t('继续冲浪', 'KEEP SURFING')}<Icon name="play" size={18}/></button>}<button className="ms-secondary" onClick={endRide} disabled={!session.practice && session.status !== 'ready'}>{session.practice ? t('结束试玩', 'End practice') : t('结束航程并结算', 'End ride & settle')}</button><small>{t('Enter 或 Esc 继续', 'Enter or Esc to resume')}</small></div></div>}
         {view.phase === 'over' && <div className="ms-modal-scrim"><div className="ms-modal ms-result ms-review-result" role="region" aria-labelledby="ms-over">
           <div className="ms-review-result-heading">
             <DailyCompanion className="ms-review-companion" day={view.monster} still={reduced} pose={!session.practice && !settlement ? 'wait' : view.correct ? 'celebrate' : 'read'} size={120} />
@@ -582,10 +471,50 @@ export default function MonsterSurf() {
             {(settlement || session.practice) && errorMessage && <p className="ms-session-message is-error" role="alert">{errorMessage}</p>}
             <p className="ms-result-cause">{caughtBySeaMonster ? t('追逐中累计答错 3 次，海妖发动了攻击。', 'Three misses during the chase brought the sea monster close enough to strike.') : view.endReason === 'completed' ? t('本局单词已全部完成，不重复刷词。', 'Every word in this ride is complete. Words never loop for extra rewards.') : view.endReason === 'injuries' ? t('累计受伤 3 次，这趟冲浪结束了。', 'Three injuries ended this ride.') : t('你已结束本次航程。', 'You ended this ride.')}</p>
           </aside><SurfRunReview review={review} isZh={isZh} onReplay={replayReviewWord}/></div>
-          <div className="ms-review-result-actions"><button className="ms-primary" ref={primary} onClick={() => { stopSpeech(); setPreload(null); apply(createSurfState(getDailySurfMonster())); }} disabled={!canRestart}><Icon name="restart" size={18}/>{session.practice ? t('再试玩一次', 'TRY ANOTHER RIDE') : session.busy === 'start' ? t('正在开启…', 'STARTING…') : t('选择下一局', 'SET UP NEXT RIDE')}</button><button className="ms-return-intro" disabled={!session.practice && !session.result} onClick={() => { pendingStart.current = false; stopSpeech(); apply(createSurfState(getDailySurfMonster())); }}>{t('返回介绍', 'Back to introduction')}</button></div>
+          <div className="ms-review-result-actions"><button className="ms-primary" ref={primary} onClick={() => { stopSpeech(); setPreload(null); apply(createSurfState(getDailySurfMonster())); }} disabled={!canRestart}><Icon name="restart" size={18}/>{session.practice ? t('再试玩一次', 'TRY ANOTHER RIDE') : session.busy === 'start' ? t('正在开启…', 'STARTING…') : t('选择下一局', 'SET UP NEXT RIDE')}</button><button className="ms-return-intro" disabled={!session.practice && !session.result} onClick={() => { stopSpeech(); apply(createSurfState(getDailySurfMonster())); }}>{t('返回介绍', 'Back to introduction')}</button></div>
         </div></div>}
 
       </section>
+      {inRide && <section
+        aria-labelledby="ms-word-meaning"
+        inert={view.phase === 'paused' || view.phase === 'sinking'}
+        onPointerDown={event => {
+          if (!(event.target as Element).closest('button, input')) focusInput();
+        }}
+        className={`ms-task-card${view.phase === 'cleared' ? ' is-correct' : ''}${view.phase === 'hurt' || view.navigation === 'locked' ? ' is-wrong' : ''}`}>
+        <div className="ms-task-heading">
+          <div className="ms-task-kicker"><span className="ms-kicker">{t(`听写 ${String(view.checkpoint + 1).padStart(2, '0')}`, `DICTATION ${String(view.checkpoint + 1).padStart(2, '0')}`)}</span>{view.streak >= 2 && <span className="ms-combo" data-testid="surf-combo">{t('连对', 'COMBO')} ×{view.streak}</span>}</div>
+          <h2 id="ms-word-meaning" className="ms-word-meaning" lang="zh-CN" title={word.meaningZh}>{word.meaningZh}</h2>
+          <div className="ms-audio-row">
+            <button data-ui-sound="off" className="ms-listen" onClick={() => playPrompt()} title={t('重听单词（Alt + R）', 'Replay word (Alt + R)')}><Icon name="sound" size={18}/>{speech === 'loading' ? t('播放中…', 'Playing…') : t('重听', 'Replay')}</button>
+            <button data-ui-sound="off" className="ms-slow" onClick={() => playPrompt(true)}>{t('慢速', 'Slow')}</button>
+          </div>
+        </div>
+        <form onSubmit={submit}>
+          <label className="ms-sr-only" htmlFor="ms-answer">{t('听写单词', 'Spell the word')}</label>
+          <LargeWordInput
+            variant="embedded"
+            inputRef={input}
+            id="ms-answer"
+            value={view.input}
+            onChange={value => apply(setSurfInput(state.current, value))}
+            onEnter={() => submit()}
+            onCompositionStart={() => { composing.current = true; }}
+            onCompositionEnd={() => { composing.current = false; }}
+            disabled={view.phase !== 'surfing' || !promptReady}
+            autoFocus={false}
+            manageFocus={false}
+            showWordBlocks
+            targetWord={word.answer}
+            status={view.phase === 'cleared' ? 'correct' : view.navigation === 'locked' ? 'wrong' : 'idle'}
+            placeholder={t('输入听到的单词', 'Type the word you hear')}
+            ariaInvalid={view.navigation === 'locked' || view.feedback === 'wrong'}
+            ariaDescribedBy="ms-word-meaning ms-answer-feedback"
+          />
+          <button data-ui-sound="off" className="ms-primary" type="submit" disabled={view.phase !== 'surfing' || !promptReady}>{t('确认', 'CHECK')} <kbd>↵</kbd></button>
+        </form>
+        <div className="ms-task-footer"><p id="ms-answer-feedback" className="ms-answer-feedback" role="status">{view.phase === 'cleared' ? chase.escapeStreak > 0 && (chaseActive || chase.phase === 'retreating') ? t(`加速甩开 · 连对 ${chase.escapeStreak} / 5 · 半径 ×1.5`, `Escape burst · Streak ${chase.escapeStreak} / 5 · Radius ×1.5`) : t('海晶吸附半径 ×1.5 · 海鸥 +1 · 速度提升', 'Radius ×1.5 · Seagull +1 · Speed up') : speech === 'error' ? t('词库录音加载失败，请点击重听；尚未听到本词时，航程会等待。', 'Recording unavailable. Click Replay; the ride waits until this word is heard.') : !promptReady ? t('正在加载词库录音，航程暂时等待…', 'Loading the project recording. Your ride is waiting…') : view.feedback === 'collision' ? t(`撞到岛屿 · 受伤 ${view.hits} / 3 · 新敲对字母修正航向`, `Island collision · Injuries ${view.hits} / 3 · Type a correct letter to steer`) : view.phase === 'hurt' || view.feedback === 'wrong' ? chaseActive ? t(`海妖逼近 ${chase.mistakes} / 3 · 连对已重置，修正拼写`, `Close call ${chase.mistakes} / 3 · Streak reset. Fix your spelling.`) : t(`受伤 ${view.hits} / 3 · 修正拼写，继续冲浪`, `Injuries ${view.hits} / 3 · Fix your spelling and ride on`) : view.feedback === 'empty' ? t('先输入听到的单词。', 'Type the word you heard first.') : navigationLabel}</p><span className={`ms-course-status is-${view.navigation}`} aria-hidden="true"><span/>{view.navigation === 'guided' ? t('航向已修正', 'COURSE SET') : view.navigation === 'locked' ? t('保持航向', 'HEADING HELD') : t('听写掌舵', 'TYPE TO STEER')}</span></div>
+      </section>}
     </main>
     <footer className="ms-footer"><span>VOCAB MONSTER</span><span>{session.practice ? t('免费试玩 · 不扣费、不奖励、不写入学习进度', 'FREE PRACTICE · NO FEES, REWARDS OR LEARNING CHANGES') : t('10 海晶兑换 1 金币 · 每答对 1 词最多兑换 1 金币', '10 CRYSTALS = 1 COIN · UP TO 1 COIN PER CORRECT WORD')}</span><span>{t('Esc 暂停', 'Esc to pause')}</span></footer>
   </div>;
