@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildImageGenerationBody, getImageGenerationUrls, resolveProviderId, supportsMediumImageQuality, tryGenerateByProvider } from '../../supabase/functions/image-generate/provider.ts';
+import { buildImageGenerationBody, generateWithFallback, getImageGenerationUrls, resolveProviderId, supportsMediumImageQuality, tryGenerateByProvider } from '../../supabase/functions/image-generate/provider.ts';
 
 test('OpenAI URLs use the GPT Image request format and correct provider', () => {
   const id = resolveProviderId('https://api.openai.com/v1/images/generations', 'letsmakesail');
@@ -73,7 +73,7 @@ test('rate limits, provider errors, a bad quality tier and malformed success nev
   }
 });
 
-test('a timed-out provider download allows the fallback with an independent 60-second budget', async t => {
+test('individual provider calls include image download and cap a secondary attempt at 60 seconds', async t => {
   const budgets: number[] = [];
   const controller = new AbortController();
   t.mock.method(AbortSignal, 'timeout', (ms: number) => {
@@ -97,4 +97,31 @@ test('a timed-out provider download allows the fallback with an independent 60-s
   assert.deepEqual(budgets, [90_000, 60_000]);
   assert.deepEqual(posts, ['https://primary.example.test/v1/images/generations',
     'https://secondary.example.test/v1/images/generations']);
+});
+
+test('a fast failure permits a fallback only within the remaining overall budget', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const timers = t.mock.method(AbortSignal, 'timeout');
+  const secondary = { ...gateway, baseUrl: 'https://secondary.example.test' };
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('secondary')) return Response.json({ data: [{ b64_json: 'image' }] });
+    now += 45_000;
+    return Response.json({}, { status: 429 });
+  });
+  const result = await generateWithFallback([gateway, secondary], 'prompt');
+  assert.ok('dataUrl' in result);
+  assert.deepEqual(timers.mock.calls.map(call => call.arguments), [[90_000], [45_000]]);
+});
+
+test('an exhausted provider budget never starts another paid generation', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    now += 90_000;
+    throw new DOMException('Timed out', 'TimeoutError');
+  });
+  const result = await generateWithFallback([gateway, gateway, gateway], 'prompt');
+  assert.ok('failures' in result && result.timedOut);
+  assert.equal(fetch.mock.callCount(), 1);
 });

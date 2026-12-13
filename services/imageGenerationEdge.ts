@@ -1,6 +1,6 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient.ts';
 import { processAndUploadImage } from './imageProcessAndUpload.ts';
-import { decodeImageGenerationError } from './imageGenerationFeedback.ts';
+import { decodeImageGenerationError, ImageGenerationError } from './imageGenerationFeedback.ts';
 
 export type ImageGenerationProviderId = 'openai' | 'letsmakesail' | 'newapi' | 'tokendance' | 'edge' | 'cache';
 
@@ -26,9 +26,38 @@ export type ImageGenerationEdgeResult = {
   persistMode?: 'client' | 'server';
 };
 
-export const requestImageGenerationViaEdge = async (
+// The edge allows 90 seconds for providers. Leave time for the cache,
+// inspection, upload and quota settlement. Race non-abortable operations
+// (e.g. a stalled session lookup) as well as signalling the HTTP request.
+export async function withImageDeadline<T>(
+  run: (signal: AbortSignal) => Promise<T>, timeoutMs = 120_000,
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new ImageGenerationError('IMAGE_GENERATION_TIMEOUT');
+      reject(error);
+      controller.abort(error);
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([run(controller.signal), timeout]);
+  } finally {
+    clearTimeout(timer!);
+  }
+}
+
+export const requestImageGenerationViaEdge = (
   request: ImageGenerationEdgeRequest,
-): Promise<ImageGenerationEdgeResult> => {
+  signal?: AbortSignal,
+): Promise<ImageGenerationEdgeResult> => signal
+  ? invokeGeneration(request, signal)
+  : withImageDeadline(deadline => invokeGeneration(request, deadline));
+
+async function invokeGeneration(
+  request: ImageGenerationEdgeRequest, signal: AbortSignal,
+): Promise<ImageGenerationEdgeResult> {
   const word = (request.word || '').trim();
   if (!word) {
     throw new Error('Word is empty');
@@ -39,12 +68,12 @@ export const requestImageGenerationViaEdge = async (
   }
 
   const { data: { session } } = await supabase.auth.getSession();
+  signal.throwIfAborted();
   if (!session || (request.expectedUserId && session.user.id !== request.expectedUserId)) {
     throw new Error('Image generation session changed');
   }
-  // The Edge Function bounds each provider attempt. A shorter client timer
-  // would discard a successful fallback image after its quota was consumed.
   const { data, error } = await supabase.functions.invoke('image-generate', {
+    signal,
     headers: { Authorization: `Bearer ${session.access_token}` },
     body: {
       word,
@@ -59,6 +88,7 @@ export const requestImageGenerationViaEdge = async (
     },
   });
 
+  signal.throwIfAborted();
   if (error) {
     throw await decodeImageGenerationError(error);
   }
@@ -97,6 +127,7 @@ export const requestImageGenerationViaEdge = async (
   if (data?.persistMode === 'client') {
     try {
       const { data: current } = await supabase.auth.getSession();
+      signal.throwIfAborted();
       if (current.session?.user.id !== session.user.id) throw new Error('Image generation session changed');
       const uploaded = await processAndUploadImage({
         dataUrl: data.dataUrl,
@@ -114,6 +145,7 @@ export const requestImageGenerationViaEdge = async (
         persistMode: 'client',
       };
     } catch (e) {
+      signal.throwIfAborted();
       // Fallback: keep dataUrl for display, no publicUrl persisted yet.
       console.warn('[imageGenerationEdge] client persist failed:', e);
       return {
@@ -138,7 +170,7 @@ export const requestImageGenerationViaEdge = async (
     source: 'generated',
     persistMode: 'server',
   };
-};
+}
 
 export const getImageGenerationEdgeDebugInfo = () => ({
   mode: 'supabase-edge-function',

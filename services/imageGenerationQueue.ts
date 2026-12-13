@@ -1,4 +1,4 @@
-import { requestImageGenerationViaEdge, type ImageGenerationEdgeRequest, type ImageGenerationEdgeResult } from './imageGenerationEdge.ts';
+import { requestImageGenerationViaEdge, withImageDeadline, type ImageGenerationEdgeRequest, type ImageGenerationEdgeResult } from './imageGenerationEdge.ts';
 
 type QueueOptions = Omit<ImageGenerationEdgeRequest, 'word' | 'preferServerPersist'> & { priority?: 'interactive' | 'background' };
 type QueueTask = {
@@ -14,9 +14,11 @@ export class ImageGenerationQueue {
   private queue: QueueTask[] = [];
   private active?: QueueTask;
   private generate: typeof requestImageGenerationViaEdge;
+  private timeoutMs?: number;
 
-  constructor(generate = requestImageGenerationViaEdge) {
+  constructor(generate = requestImageGenerationViaEdge, timeoutMs?: number) {
     this.generate = generate;
+    this.timeoutMs = timeoutMs;
   }
 
   private async pump() {
@@ -25,7 +27,8 @@ export class ImageGenerationQueue {
     if (!task) return;
     this.active = task;
     try {
-      task.resolve(await this.generate(task.request));
+      // Only an active task gets a clock. Never replay an ambiguous timeout.
+      task.resolve(await withImageDeadline(signal => this.generate(task.request, signal), this.timeoutMs));
     } catch (error) {
       task.reject(error);
     } finally {

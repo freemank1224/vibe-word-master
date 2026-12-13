@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ImageGenerationQueue } from '../../services/imageGenerationQueue.ts';
+import { imageGenerationNotice } from '../../services/imageGenerationFeedback.ts';
 
 const image = { publicUrl: 'shared.webp', dataUrl: null, providerId: 'cache' } as const;
 const account = { expectedUserId: 'owner' };
@@ -70,4 +71,30 @@ test('failure releases the queue and a retry does not reuse a rejection', async 
   assert.equal(await second, image);
   assert.equal(await queue.enqueue('apple', account), image);
   assert.equal(calls, 3);
+});
+
+test('a stalled generation releases the queue even if the transport ignores abort', { timeout: 2500 }, async () => {
+  const calls: string[] = [];
+  let firstSignal: AbortSignal | undefined;
+  let finishLate!: (value: typeof image) => void;
+  const queue = new ImageGenerationQueue(async (request, signal) => {
+    calls.push(request.word);
+    if (calls.length === 1) {
+      firstSignal = signal;
+      return new Promise<typeof image>(resolve => { finishLate = resolve; });
+    }
+    return image;
+  }, 25);
+  const first = queue.enqueue('tree', account);
+  assert.equal(queue.enqueue('tree', click), first);
+  const second = queue.enqueue('book', account);
+  await assert.rejects(first, error => !!imageGenerationNotice(error)?.zh.includes('超时'));
+  assert.equal(firstSignal?.aborted, true);
+  assert.equal(await second, image);
+  finishLate(image);
+  await Promise.resolve();
+  assert.deepEqual(calls, ['tree', 'book']);
+  assert.deepEqual(queue.getSnapshot().busyProviders, []);
+  assert.equal(await queue.enqueue('tree', click), image);
+  assert.deepEqual(calls, ['tree', 'book', 'tree']);
 });

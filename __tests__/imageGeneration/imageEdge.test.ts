@@ -18,6 +18,7 @@ test('only queued callers negotiate URL-only generation and tolerate an older fu
   const generated = { source: 'generated', providerId: 'openai', model: 'example' };
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     assert.equal(String(url), 'https://images.example.test/functions/v1/image-generate');
+    assert.ok(init.signal instanceof AbortSignal);
     bodies.push(JSON.parse(String(init.body)));
     switch (bodies.length) {
       case 1: return Response.json({ ...generated, assetId: 'id', publicUrl: 'new.webp', persistMode: 'server' });
@@ -28,9 +29,9 @@ test('only queued callers negotiate URL-only generation and tolerate an older fu
   });
 
   const { supabase } = await import('../../lib/supabaseClient.ts');
-  const { requestQueuedWordImage } = await import('../../services/imageGenerationQueue.ts');
+  const { ImageGenerationQueue, requestQueuedWordImage } = await import('../../services/imageGenerationQueue.ts');
   const { requestImageGenerationViaEdge } = await import('../../services/imageGenerationEdge.ts');
-  t.mock.method(supabase.auth, 'getSession', async () => ({
+  const session = t.mock.method(supabase.auth, 'getSession', async () => ({
     data: { session: { user: { id: 'owner' }, access_token: 'mock-token' } },
   }));
   const stored = await requestQueuedWordImage('word', { expectedUserId: 'owner' });
@@ -53,5 +54,17 @@ test('only queued callers negotiate URL-only generation and tolerate an older fu
   assert.equal(warn.mock.callCount(), 1);
   await assert.rejects(requestQueuedWordImage('wrong-user', { expectedUserId: 'someone-else' }),
     /session changed/);
+  // If the session returns after the active task expires, it must not kick
+  // off an invisible billable request.
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  session.mock.mockImplementationOnce(async () => {
+    await blocked;
+    return { data: { session: { user: { id: 'owner' }, access_token: 'mock-token' } } };
+  });
+  const queue = new ImageGenerationQueue(requestImageGenerationViaEdge, 25);
+  await assert.rejects(queue.enqueue('late', { expectedUserId: 'owner' }), /timed out/);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(bodies.length, 3);
 });

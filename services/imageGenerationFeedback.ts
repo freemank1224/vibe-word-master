@@ -1,4 +1,8 @@
 const messages = {
+  IMAGE_GENERATION_TIMEOUT: {
+    en: 'Image generation timed out. You can keep studying. Check your library before trying again.',
+    zh: '等待图片超时，可以继续学习。重试前请先查看词库，避免重复生成。',
+  },
   IMAGE_QUOTA_EXHAUSTED: {
     en: 'You’ve used all 10 free image generations. You can still add words and meanings.',
     zh: '10 张免费生图额度已用完。你仍可以添加单词和释义。',
@@ -15,7 +19,7 @@ const messages = {
 
 type ImageGenerationCode = keyof typeof messages;
 
-class ImageGenerationError extends Error {
+export class ImageGenerationError extends Error {
   readonly code: ImageGenerationCode;
 
   constructor(code: ImageGenerationCode) {

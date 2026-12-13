@@ -49,7 +49,23 @@ export type ProviderAttemptFailure = {
   url: string;
   message: string;
   status?: number;
+  timedOut?: boolean;
 };
+
+// The budget covers all configured providers, including alias requests and
+// downloads. Do not start a new billable request with only seconds to spare.
+export async function generateWithFallback(providers: readonly ProviderConfig[], prompt: string) {
+  const deadline = performance.now() + 90_000;
+  const failures: ProviderAttemptFailure[] = [];
+  for (const [index, provider] of providers.entries()) {
+    const remainingMs = Math.ceil(deadline - performance.now());
+    if (remainingMs < 10_000) return { failures, timedOut: true };
+    const result = await tryGenerateByProvider(provider, prompt, providers.length > 1 && index === 0, remainingMs);
+    if (!('error' in result)) return result;
+    failures.push(result.error);
+  }
+  return { failures, timedOut: failures.some(failure => failure.timedOut) };
+}
 
 const encodeBase64 = (bytes: Uint8Array): string => {
   let binary = '';
@@ -70,9 +86,10 @@ export async function tryGenerateByProvider(
   provider: ProviderConfig,
   prompt: string,
   isPrimary: boolean,
+  remainingMs = 90_000,
 ): Promise<{ dataUrl: string; providerId: ProviderId; model: string; attemptedUrl: string } | { error: ProviderAttemptFailure }> {
   const urls = getImageGenerationUrls(provider.baseUrl);
-  const timeoutMs = isPrimary ? 90_000 : 60_000;
+  const timeoutMs = Math.min(remainingMs, isPrimary ? 90_000 : 60_000);
   const signal = AbortSignal.timeout(timeoutMs);
   const body = JSON.stringify(buildImageGenerationBody(provider.id, provider.model, prompt));
   const providerId = provider.id;
@@ -119,7 +136,7 @@ export async function tryGenerateByProvider(
       return fail('response has no b64_json/url');
     } catch (error) {
       if (signal.aborted || (error instanceof Error && error.name === 'TimeoutError')) {
-        return fail(`Request timeout after ${timeoutMs / 1000}s`);
+        return { error: { providerId, url, timedOut: true, message: `Request timeout after ${Math.ceil(timeoutMs / 1000)}s` } };
       }
       return fail(error instanceof Error ? error.message : String(error));
     }

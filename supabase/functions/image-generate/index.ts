@@ -2,7 +2,7 @@ import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { getImageRequestUserId } from './auth.ts';
 import { generateWithinImageQuota, type ImageGenerationReservation } from './quota.ts';
-import { buildImageGenerationBody, getImageGenerationUrls, tryGenerateByProvider, type ProviderAttemptFailure } from './provider.ts';
+import { buildImageGenerationBody, getImageGenerationUrls, generateWithFallback } from './provider.ts';
 import { buildPrompt, getProviderConfigs, type ProviderConfig } from './config.ts';
 import { decodeGeneratedImage, prepareImageUpload, resolveImagePersistence } from './persistence.ts';
 import { getWordImageTextInspector, inspectWordImageText } from '../_shared/wordImageText.ts';
@@ -433,51 +433,38 @@ serve(async (req) => {
           });
         }
 
-        const prompt = buildPrompt(word, partOfSpeech);
-        const failures: ProviderAttemptFailure[] = [];
-
-        const providerCount = providers.length;
-        for (let i = 0; i < providerCount; i++) {
-          const provider = providers[i];
-          const isPrimary = providerCount > 1 && i === 0;
-          const result = await tryGenerateByProvider(provider, prompt, isPrimary);
-          if ('error' in result) {
-            failures.push(result.error);
-            continue;
-          }
-
-          const bytes = decodeGeneratedImage(result.dataUrl);
-          const verdict = bytes ? inspectWordImageText(bytes, inspector, word) : 'unavailable';
-          if (!bytes || verdict !== 'clean') {
-            const rejected = verdict === 'rejected';
-            return Response.json({
-              code: rejected ? 'IMAGE_TEXT_DETECTED' : 'IMAGE_TEXT_CHECK_UNAVAILABLE',
-              error: rejected ? 'Generated image contains visible text' : 'Image text inspection is not available',
-            }, { status: rejected ? 422 : 503, headers: corsHeaders });
-          }
-
-          const persistence = await resolveImagePersistence(result.dataUrl, body, () =>
-            persistSharedImage(sb, normalizedWord, word, language, bytes, result.model)
-          );
+        const result = await generateWithFallback(providers, buildPrompt(word, partOfSpeech));
+        if ('failures' in result) {
           return Response.json({
-            ok: true,
-            word,
-            language,
-            providerId: result.providerId,
-            model: result.model,
-            attemptedUrl: result.attemptedUrl,
-            source: 'generated',
-            ...persistence,
-          }, { headers: corsHeaders });
+            error: 'All image providers failed',
+            failures: result.failures,
+            ...(result.timedOut ? { code: 'IMAGE_GENERATION_TIMEOUT' } : {}),
+          }, { status: result.timedOut ? 504 : 502, headers: corsHeaders });
         }
 
-        return new Response(JSON.stringify({
-          error: 'All image providers failed',
-          failures,
-        }), {
-          status: 502,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
+        const bytes = decodeGeneratedImage(result.dataUrl);
+        const verdict = bytes ? inspectWordImageText(bytes, inspector, word) : 'unavailable';
+        if (!bytes || verdict !== 'clean') {
+          const rejected = verdict === 'rejected';
+          return Response.json({
+            code: rejected ? 'IMAGE_TEXT_DETECTED' : 'IMAGE_TEXT_CHECK_UNAVAILABLE',
+            error: rejected ? 'Generated image contains visible text' : 'Image text inspection is not available',
+          }, { status: rejected ? 422 : 503, headers: corsHeaders });
+        }
+
+        const persistence = await resolveImagePersistence(result.dataUrl, body, () =>
+          persistSharedImage(sb, normalizedWord, word, language, bytes, result.model)
+        );
+        return Response.json({
+          ok: true,
+          word,
+          language,
+          providerId: result.providerId,
+          model: result.model,
+          attemptedUrl: result.attemptedUrl,
+          source: 'generated',
+          ...persistence,
+        }, { headers: corsHeaders });
       },
     });
   } catch (error) {
