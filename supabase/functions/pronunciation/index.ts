@@ -65,6 +65,10 @@ const buildStoragePath = (normalizedWord: string): string => {
 
 type UniquenessMode = 'strict' | 'relaxed';
 
+// Shared only within a running edge isolate. Never retain failed requests or
+// completed recordings here. The durable cache remains pronunciation_assets.
+const inFlightSynthesis = new Map<string, Promise<Uint8Array<ArrayBuffer>>>();
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -159,168 +163,21 @@ serve(async (req) => {
       });
     }
 
-    const minimaxPayload = {
-      model: minimaxModel,
-      text: word,
-      stream: false,
-      language_boost: 'English',
-      output_format: 'hex',
-      subtitle_enable: false,
-      voice_setting: {
-        voice_id: minimaxVoiceId,
-        speed: minimaxSpeed,
-        vol: minimaxVol,
-        pitch: minimaxPitch,
-      },
-      audio_setting: {
-        sample_rate: ttsSampleRate,
-        bitrate: ttsBitrate,
-        format: ttsFormat,
-        channel: ttsChannel,
-      }
-    };
-
-    const ttsResp = await fetch(minimaxEndpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${minimaxApiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(minimaxPayload),
-      signal: AbortSignal.timeout(minimaxTimeoutMs)
-    });
-
-    if (!ttsResp.ok) {
-      const errText = await ttsResp.text();
-      throw new Error(`Minimax request failed (${ttsResp.status}): ${errText}`);
+    // Only synthesized bytes are shared. Cache hits above still stream
+    // immediately, and each caller owns an independent response body.
+    const key = JSON.stringify([normalizedWord, lang, uniquenessMode, forceRegenerate]);
+    let pending = inFlightSynthesis.get(key);
+    if (!pending) {
+      pending = synthesizeAndStore(word, normalizedWord, lang, uniquenessMode)
+        .finally(() => inFlightSynthesis.delete(key));
+      inFlightSynthesis.set(key, pending);
     }
-
-    const ttsJson = await ttsResp.json();
-    const statusCode = ttsJson?.base_resp?.status_code;
-    const statusMsg = ttsJson?.base_resp?.status_msg;
-
-    if (statusCode !== 0 || !ttsJson?.data?.audio) {
-      throw new Error(`Minimax synth failed: ${statusCode} ${statusMsg || ''}`);
-    }
-
-    const hexAudio: string = ttsJson.data.audio;
-    if (typeof hexAudio !== 'string' || hexAudio.length % 2 !== 0 || /[^0-9a-f]/i.test(hexAudio)) {
-      throw new Error('Invalid Minimax audio');
-    }
-    const byteLength = hexAudio.length / 2;
-    const audioBytes = new Uint8Array(byteLength);
-    for (let i = 0; i < byteLength; i++) {
-      audioBytes[i] = parseInt(hexAudio.substr(i * 2, 2), 16);
-    }
-
-    const storagePath = buildStoragePath(normalizedWord);
-    const uploadContentType = contentTypeFromFormat(ttsFormat);
-
-    const { error: uploadError } = await supabase.storage
-      .from(storageBucket)
-      .upload(storagePath, audioBytes, {
-        contentType: uploadContentType,
-        upsert: true,
-        cacheControl: '31536000'
-      });
-
-    if (uploadError) {
-      throw new Error(`Storage upload failed: ${uploadError.message}`);
-    }
-
-    const { data: publicData } = supabase.storage.from(storageBucket).getPublicUrl(storagePath);
-
-    const assetPayload = {
-      normalized_word: normalizedWord,
-      display_word: word,
-      language: lang,
-      accent: 'en-US',
-      voice: minimaxVoiceId,
-      model_provider: 'minimax',
-      model_name: minimaxModel,
-      model_version: modelVersion,
-      codec: ttsFormat,
-      sample_rate_hz: ttsSampleRate,
-      bitrate_kbps: Math.round(ttsBitrate / 1000),
-      duration_ms: ttsJson?.extra_info?.audio_length || null,
-      file_size_bytes: ttsJson?.extra_info?.audio_size || audioBytes.byteLength,
-      storage_bucket: storageBucket,
-      storage_path: storagePath,
-      public_url: publicData.publicUrl,
-      source_type: 'tts',
-      status: 'ready',
-      error_message: null
-    };
-
-    let upserted: { id: string } | null = null;
-    let upsertError: { message: string } | null = null;
-
-    if (uniquenessMode === 'strict') {
-      const { data: anyExisting } = await supabase
-        .from('pronunciation_assets')
-        .select('id')
-        .eq('normalized_word', normalizedWord)
-        .eq('language', lang)
-        .order('updated_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (anyExisting?.id) {
-        const { data: updated, error } = await supabase
-          .from('pronunciation_assets')
-          .update(assetPayload)
-          .eq('id', anyExisting.id)
-          .select('id')
-          .single();
-        if (error || !updated?.id) {
-          throw new Error(`Asset update failed: ${error?.message || 'unknown'}`);
-        }
-        upserted = updated;
-
-        await supabase
-          .from('pronunciation_assets')
-          .update({
-            status: 'disabled',
-            error_message: 'Disabled by strict uniqueness dedup'
-          })
-          .eq('normalized_word', normalizedWord)
-          .eq('language', lang)
-          .neq('id', anyExisting.id)
-          .eq('status', 'ready');
-      } else {
-        const { data: inserted, error } = await supabase
-          .from('pronunciation_assets')
-          .insert(assetPayload)
-          .select('id')
-          .single();
-        upserted = inserted;
-        upsertError = error as any;
-      }
-    } else {
-      const { data, error } = await supabase
-        .from('pronunciation_assets')
-        .upsert(assetPayload, {
-          onConflict: 'normalized_word,language,accent,voice,codec,sample_rate_hz,model_provider,model_name,model_version'
-        })
-        .select('id')
-        .single();
-      upserted = data;
-      upsertError = error as any;
-    }
-
-    if (upsertError) {
-      throw new Error(`Asset upsert failed: ${upsertError.message}`);
-    }
-
-    // Shared recordings are looked up by normalized word. A request for
-    // audio is never authorization to rewrite matching personal word rows.
-    if (upserted?.id) await markJobDone(upserted.id);
-
+    const audioBytes = await pending;
     return new Response(audioBytes, {
       status: 200,
       headers: {
         ...corsHeaders,
-        'Content-Type': uploadContentType,
+        'Content-Type': contentTypeFromFormat(ttsFormat),
         'Cache-Control': 'public, max-age=31536000, immutable',
         'X-Pronunciation-Source': 'minimax-generated'
       }
@@ -333,3 +190,168 @@ serve(async (req) => {
     });
   }
 });
+
+async function synthesizeAndStore(
+  word: string,
+  normalizedWord: string,
+  lang: string,
+  uniquenessMode: UniquenessMode,
+) {
+  const minimaxPayload = {
+    model: minimaxModel,
+    text: word,
+    stream: false,
+    language_boost: 'English',
+    output_format: 'hex',
+    subtitle_enable: false,
+    voice_setting: {
+      voice_id: minimaxVoiceId,
+      speed: minimaxSpeed,
+      vol: minimaxVol,
+      pitch: minimaxPitch,
+    },
+    audio_setting: {
+      sample_rate: ttsSampleRate,
+      bitrate: ttsBitrate,
+      format: ttsFormat,
+      channel: ttsChannel,
+    }
+  };
+
+  const ttsResp = await fetch(minimaxEndpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${minimaxApiKey}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(minimaxPayload),
+    signal: AbortSignal.timeout(minimaxTimeoutMs)
+  });
+
+  if (!ttsResp.ok) {
+    const errText = await ttsResp.text();
+    throw new Error(`Minimax request failed (${ttsResp.status}): ${errText}`);
+  }
+
+  const ttsJson = await ttsResp.json();
+  const statusCode = ttsJson?.base_resp?.status_code;
+  const statusMsg = ttsJson?.base_resp?.status_msg;
+
+  if (statusCode !== 0 || !ttsJson?.data?.audio) {
+    throw new Error(`Minimax synth failed: ${statusCode} ${statusMsg || ''}`);
+  }
+
+  const hexAudio: string = ttsJson.data.audio;
+  if (typeof hexAudio !== 'string' || hexAudio.length % 2 !== 0 || /[^0-9a-f]/i.test(hexAudio)) {
+    throw new Error('Invalid Minimax audio');
+  }
+  const byteLength = hexAudio.length / 2;
+  const audioBytes = new Uint8Array(byteLength);
+  for (let i = 0; i < byteLength; i++) {
+    audioBytes[i] = parseInt(hexAudio.substr(i * 2, 2), 16);
+  }
+
+  const storagePath = buildStoragePath(normalizedWord);
+  const uploadContentType = contentTypeFromFormat(ttsFormat);
+
+  const { error: uploadError } = await supabase.storage
+    .from(storageBucket)
+    .upload(storagePath, audioBytes, {
+      contentType: uploadContentType,
+      upsert: true,
+      cacheControl: '31536000'
+    });
+
+  if (uploadError) {
+    throw new Error(`Storage upload failed: ${uploadError.message}`);
+  }
+
+  const { data: publicData } = supabase.storage.from(storageBucket).getPublicUrl(storagePath);
+
+  const assetPayload = {
+    normalized_word: normalizedWord,
+    display_word: word,
+    language: lang,
+    accent: 'en-US',
+    voice: minimaxVoiceId,
+    model_provider: 'minimax',
+    model_name: minimaxModel,
+    model_version: modelVersion,
+    codec: ttsFormat,
+    sample_rate_hz: ttsSampleRate,
+    bitrate_kbps: Math.round(ttsBitrate / 1000),
+    duration_ms: ttsJson?.extra_info?.audio_length || null,
+    file_size_bytes: ttsJson?.extra_info?.audio_size || audioBytes.byteLength,
+    storage_bucket: storageBucket,
+    storage_path: storagePath,
+    public_url: publicData.publicUrl,
+    source_type: 'tts',
+    status: 'ready',
+    error_message: null
+  };
+
+  let upserted: { id: string } | null = null;
+  let upsertError: { message: string } | null = null;
+
+  if (uniquenessMode === 'strict') {
+    const { data: anyExisting } = await supabase
+      .from('pronunciation_assets')
+      .select('id')
+      .eq('normalized_word', normalizedWord)
+      .eq('language', lang)
+      .order('updated_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (anyExisting?.id) {
+      const { data: updated, error } = await supabase
+        .from('pronunciation_assets')
+        .update(assetPayload)
+        .eq('id', anyExisting.id)
+        .select('id')
+        .single();
+      if (error || !updated?.id) {
+        throw new Error(`Asset update failed: ${error?.message || 'unknown'}`);
+      }
+      upserted = updated;
+
+      await supabase
+        .from('pronunciation_assets')
+        .update({
+          status: 'disabled',
+          error_message: 'Disabled by strict uniqueness dedup'
+        })
+        .eq('normalized_word', normalizedWord)
+        .eq('language', lang)
+        .neq('id', anyExisting.id)
+        .eq('status', 'ready');
+    } else {
+      const { data: inserted, error } = await supabase
+        .from('pronunciation_assets')
+        .insert(assetPayload)
+        .select('id')
+        .single();
+      upserted = inserted;
+      upsertError = error as any;
+    }
+  } else {
+    const { data, error } = await supabase
+      .from('pronunciation_assets')
+      .upsert(assetPayload, {
+        onConflict: 'normalized_word,language,accent,voice,codec,sample_rate_hz,model_provider,model_name,model_version'
+      })
+      .select('id')
+      .single();
+    upserted = data;
+    upsertError = error as any;
+  }
+
+  if (upsertError) {
+    throw new Error(`Asset upsert failed: ${upsertError.message}`);
+  }
+
+  // Shared recordings are looked up by normalized word. A request for
+  // audio is never authorization to rewrite matching personal word rows.
+  if (upserted?.id) await markJobDone(upserted.id);
+  return audioBytes;
+}
