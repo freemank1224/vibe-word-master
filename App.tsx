@@ -34,6 +34,7 @@ import { ManualMeaningDialog } from './components/ManualMeaningDialog';
 import { manualMeaningDrafts, resolveManualMeanings, type ManualMeaningDraft } from './services/manualWordMeanings';
 import { adaptiveWordSelector } from './services/adaptiveWordSelector';
 import { persistLearningAttempt, recordLearningRound, overlayLearningProgress, type LearningResult } from './services/learningRecordStore';
+import { createProgressRefresh } from './services/progressRefresh';
 import { syncPendingLearningProgress } from './services/learningProgressSync';
 import { LeaderboardPanel } from './components/LeaderboardPanel';
 import { aiService } from './services/ai';
@@ -556,26 +557,35 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
     if (!userId) return;
     let cancelled = false;
     let busy = false;
-    const sync = async (initial = false) => {
-      if (busy || cancelled || authUserIdRef.current !== userId) return;
+    let reconnect = false;
+    const refresh = createProgressRefresh();
+    const sync = async (reason: 'initial' | 'online' | 'timer' | 'focus') => {
+      if (reason === 'online') reconnect = true;
+      if (busy || cancelled || authUserIdRef.current !== userId || navigator.onLine === false) return;
       busy = true;
       try {
         const result = await syncPendingLearningProgress(userId);
         // Login already reads every word. If the replay RPC finishes slightly
         // later with no changes, don't immediately download all progress again.
-        if (initial && !Object.keys(result.projections).length) return;
+        const hasProjections = Object.keys(result.projections).length > 0;
+        if (reason === 'initial' && !hasProjections) return;
         // Initial loading owns the full library read. Until it succeeds, only
         // upload pending answers; never launch a second library/media pipeline.
         if (cancelled || authUserIdRef.current !== userId
           || loadedDataIdentityRef.current?.userId !== userId
           || loadedDataIdentityRef.current?.revision !== authIdentityRevisionRef.current
           || document.visibilityState !== 'visible') return;
-        const cloudWords = await fetchUserLearningProgress(userId);
+        const plan = refresh.plan(Date.now(), reconnect ? 'online' : hasProjections || reason === 'initial' ? 'projection' : reason);
+        if (!plan) return;
+        const cloudWords = await fetchUserLearningProgress(userId, plan.since);
         if (cancelled || authUserIdRef.current !== userId) return;
+        plan.complete();
+        if (plan.since === undefined) reconnect = false;
+        if (!cloudWords.length && !hasProjections) return;
         const byId = new Map(cloudWords.map(word => [word.id, word]));
         const next = overlayLearningProgress(userId, latestWordsRef.current.map(word => {
           const cloud = byId.get(word.id);
-          if (!cloud) return word;
+          if (!cloud || (cloud.learning_revision ?? 0) < (word.learning_revision ?? 0)) return word;
           return { ...word, correct: cloud.correct, tested: cloud.tested, score: cloud.score,
             error_count: cloud.error_count, consecutive_correct: cloud.consecutive_correct,
             last_tested: cloud.last_tested, best_time_ms: cloud.best_time_ms,
@@ -585,15 +595,18 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
       } catch (error) { console.warn('[LearningSync] Records retained:', error); }
       finally { busy = false; }
     };
-    void sync(true);
-    const syncVisible = () => { if (document.visibilityState === 'visible') void sync(); };
-    window.addEventListener('online', syncVisible);
+    void sync('initial');
+    const syncVisible = () => { if (document.visibilityState === 'visible') void sync('focus'); };
+    const syncOnline = () => { void sync('online'); };
+    window.addEventListener('online', syncOnline);
     window.addEventListener('focus', syncVisible);
     document.addEventListener('visibilitychange', syncVisible);
-    const timer = window.setInterval(syncVisible, 60000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void sync('timer');
+    }, 60000);
     return () => {
       cancelled = true;
-      window.removeEventListener('online', syncVisible);
+      window.removeEventListener('online', syncOnline);
       window.removeEventListener('focus', syncVisible);
       document.removeEventListener('visibilitychange', syncVisible);
       window.clearInterval(timer);

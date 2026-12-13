@@ -21,17 +21,18 @@ export function readForCurrentIdentity<T>(load: (context: UserReadContext) => Pr
 }
 
 /** Share only concurrent reads. Completed or failed reads never become a cache. */
-export function coalesceUserReads<T>(load: (userId: string, context: UserReadContext) => Promise<T>): (userId: string) => Promise<T> {
+export function coalesceUserReads<T>(load: (userId: string, context: UserReadContext, since?: number) => Promise<T>): (userId: string, since?: number) => Promise<T> {
   const pending = new Map<string, { epoch: number; work: Promise<T> }>();
-  return userId => {
-    const active = pending.get(userId);
+  return (userId, since) => {
+    const key = JSON.stringify([userId, since]);
+    const active = pending.get(key);
     if (active?.epoch === identityEpoch) return active.work;
     const epoch = identityEpoch;
-    const work = readForCurrentIdentity(context => load(userId, context)).finally(() => {
+    const work = readForCurrentIdentity(context => load(userId, context, since)).finally(() => {
       // A superseded request must not remove the replacement account generation.
-      if (pending.get(userId)?.work === work) pending.delete(userId);
+      if (pending.get(key)?.work === work) pending.delete(key);
     });
-    pending.set(userId, { epoch, work });
+    pending.set(key, { epoch, work });
     return work;
   };
 }
@@ -60,7 +61,7 @@ export function mapWordLearningProgress(row: Record<string, any>): WordLearningP
 }
 
 /** Periodic progress reads never fetch sessions, media metadata, or run image repairs. */
-export const fetchUserLearningProgress = coalesceUserReads(async (userId: string, { assertCurrent }): Promise<WordLearningProgress[]> => {
+export const fetchUserLearningProgress = coalesceUserReads(async (userId: string, { assertCurrent }, since): Promise<WordLearningProgress[]> => {
   const words: WordLearningProgress[] = [];
   let after: string | null = null;
   while (true) {
@@ -68,6 +69,7 @@ export const fetchUserLearningProgress = coalesceUserReads(async (userId: string
     let query = supabase.from('words').select(LEARNING_FIELDS)
       .eq('user_id', userId).or('deleted.eq.false,deleted.is.null')
       .order('id', { ascending: true }).limit(LEARNING_PAGE_SIZE);
+    if (since !== undefined) query = query.gte('last_tested', new Date(since).toISOString());
     if (after !== null) query = query.gt('id', after);
     const { data, error } = await query;
     assertCurrent();
