@@ -7,6 +7,9 @@ const MAX_STREAM_CACHE = WINDOW_SIZE + RETAIN_BEHIND + 2;
 const CONCURRENCY = 4;
 // A first official asset request may generate the missing recording server-side.
 const DOWNLOAD_TIMEOUT_MS = 30000;
+// Allow one default MiniMax failover round across all recorded sources
+// before switching to the on-device voice. Keep long waits for final retries.
+const BEFORE_LOCAL_TIMEOUT_MS = 10000;
 const RETRY_DELAY_MS = 500;
 const MAX_RECORDING_BYTES = 8 * 1024 * 1024;
 
@@ -18,8 +21,10 @@ export interface SurfRecordingProgress {
 }
 
 export interface SurfRecordingBufferOptions {
-  /** May resolve asynchronously (e.g. appending a tiny-voca synthesized Blob URL). */
   resolveSources: (word: string, audioUrl?: string | null) => readonly string[] | Promise<readonly string[]>;
+  /** Local voice is expensive. Only start it when selected or all recordings fail. */
+  synthesize?: (word: string) => Promise<Blob | null>;
+  preferLocal?: () => boolean;
   onSourceReady?: (word: string, sourceUrl: string) => void;
 }
 
@@ -268,7 +273,9 @@ export class SurfRecordingBuffer {
           URL.revokeObjectURL(source); entry.reject(cancelled()); return;
         }
         entry.state = 'ready'; entry.source = source;
-        try { this.options.onSourceReady?.(entry.word, remote); } catch { /* Persistent URL cache is optional. */ }
+        if (!remote.startsWith('blob:')) {
+          try { this.options.onSourceReady?.(entry.word, remote); } catch { /* Persistent URL cache is optional. */ }
+        }
         entry.resolve(source);
         this.trimExtraCache();
       }, error => {
@@ -282,20 +289,54 @@ export class SurfRecordingBuffer {
     }
   }
 
+  private async prepareLocal(entry: RecordingEntry) {
+    if (!this.options.synthesize) return null;
+    const { signal } = entry.controller;
+    let source: string | undefined;
+    try {
+      const blob = await abortable(this.options.synthesize(entry.word), signal);
+      if (!blob?.size || signal.aborted) return null;
+      source = URL.createObjectURL(blob);
+      await validateRecording(source, AbortSignal.any([signal, AbortSignal.timeout(5000)]));
+      return { source, remote: source };
+    } catch {
+      if (source) URL.revokeObjectURL(source);
+      if (signal.aborted) throw cancelled();
+      return null;
+    }
+  }
+
   private async download(entry: RecordingEntry): Promise<{ source: string; remote: string }> {
+    const localFirst = this.options.preferLocal?.();
+    if (localFirst) {
+      const local = await this.prepareLocal(entry);
+      if (local) return local;
+    }
     // Keep the synchronous fast path: awaiting unconditionally would insert a
     // microtask before the first fetch, changing prepare()'s start timing.
     const resolved = this.options.resolveSources(entry.word, entry.audioUrl);
     const sources = [...new Set((resolved instanceof Promise ? await resolved : resolved)
       .map(safePronunciationUrl).filter((source): source is string => Boolean(source)))];
+    const deadline = !localFirst && this.options.synthesize ? Date.now() + BEFORE_LOCAL_TIMEOUT_MS : null;
     let retry: { remote: string; delay: number } | null = null;
     for (const remote of sources) {
       if (entry.controller.signal.aborted) throw cancelled();
-      try { return await this.downloadSource(entry, remote); }
+      const timeout = deadline === null ? DOWNLOAD_TIMEOUT_MS : deadline - Date.now();
+      if (timeout <= 0) {
+        // If local synthesis also fails, use the final attempt for the
+        // remaining official source instead of repeating a stalled CDN URL.
+        retry = { remote: sources[sources.length - 1], delay: 0 };
+        break;
+      }
+      try { return await this.downloadSource(entry, remote, timeout); }
       catch (error) {
         if (entry.controller.signal.aborted) throw cancelled();
         if (error instanceof RecordingAttemptError && error.retryable) retry = { remote, delay: error.retryAfterMs };
       }
+    }
+    if (!localFirst && this.options.synthesize) {
+      const local = await this.prepareLocal(entry);
+      if (local) return local;
     }
     // Try healthy fallback sources first. If all fail, make just one additional
     // request for the last transient source (usually the official asset service).
@@ -307,12 +348,12 @@ export class SurfRecordingBuffer {
     throw new SurfRecordingLoadError([entry.word]);
   }
 
-  private async downloadSource(entry: RecordingEntry, remote: string): Promise<{ source: string; remote: string }> {
+  private async downloadSource(entry: RecordingEntry, remote: string, timeout = DOWNLOAD_TIMEOUT_MS): Promise<{ source: string; remote: string }> {
     if (entry.controller.signal.aborted) throw cancelled();
     const controller = new AbortController();
     const cancel = () => controller.abort(cancelled());
     entry.controller.signal.addEventListener('abort', cancel, { once: true });
-    const timer = setTimeout(() => controller.abort(new Error('Recording download timed out.')), DOWNLOAD_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(new Error('Recording download timed out.')), timeout);
     let source: string | null = null;
     let decoding = false;
     try {

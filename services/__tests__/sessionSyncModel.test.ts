@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createLocalBackupStore, indexedBackupKey, localBackupKey, mapCloudWord, newWordRow, wordMetadata } from '../sessionSyncModel.ts';
+import { createLocalBackupStore, indexedBackupKey, localBackupKey, mapCloudWord, newWordRow, sessionWordContentKey, wordMetadata } from '../sessionSyncModel.ts';
 import type { OwnedLocalBackup } from '../sessionSyncModel.ts';
 import { updateReviewState } from '../reviewScheduler.ts';
 import type { WordEntry } from '../../types.ts';
@@ -63,6 +63,32 @@ function fixture(initialUser: string | null = 'owner-a') {
   return { store, records, reads, writes, setUser: (id: string | null) => { currentUser = id; } };
 }
 const backup = (ownerId: string): OwnedLocalBackup => ({ ownerId, version: 2, sessions: [], words: [] });
+
+test('local backup and cloud sync preserve the exact sense link despite JSONB key reordering', async () => {
+  const f = fixture();
+  const linked: WordEntry = {
+    ...word, text: 'saw', definition_cn: '看见', selected_meaning_key: 'verb',
+    meaning_options: [
+      { key: 'verb', partOfSpeech: 'v.', meaningZh: '看见', wordFamily: { kind: 'verb', headword: 'see' } },
+      { key: 'noun', partOfSpeech: 'n.', meaningZh: '锯子' },
+    ],
+  };
+  await f.store.save({ ...backup('owner-a'), words: [linked] });
+  const saved = (await f.store.load())!.words[0];
+  assert.deepEqual(saved.meaning_options, linked.meaning_options);
+  const cloud = mapCloudWord({
+    ...newWordRow('owner-a', saved.sessionId, saved),
+    meaning_options: [
+      { wordFamily: { headword: 'see', kind: 'verb' }, meaningZh: '看见', partOfSpeech: 'v.', key: 'verb' },
+      saved.meaning_options![1],
+    ],
+  });
+  assert.equal(sessionWordContentKey(cloud), sessionWordContentKey(saved));
+  assert.notEqual(sessionWordContentKey({ ...cloud, meaning_options: [...cloud.meaning_options!].reverse() }),
+    sessionWordContentKey(saved));
+  cloud.meaning_options![0].wordFamily!.headword = 'saw';
+  assert.notEqual(sessionWordContentKey(cloud), sessionWordContentKey(saved));
+});
 
 test('localStorage and IndexedDB keys isolate owners and preserve unowned legacy backups', async () => {
   const f = fixture();

@@ -1,5 +1,13 @@
 {
   "version": "5",
+  "specifiers": {
+    "npm:tesseract.js-core@6.0.0": "6.0.0"
+  },
+  "npm": {
+    "tesseract.js-core@6.0.0": {
+      "integrity": "sha512-1Qncm/9oKM7xgrQXZXNB+NRh19qiXGhxlrR8EwFbK5SaUbPZnS5OMtP/ghtqfd23hsr1ZvZbZjeuAGcMxd/ooA=="
+    }
+  },
   "redirects": {
     "https://esm.sh/@supabase/supabase-js@2": "https://esm.sh/@supabase/supabase-js@2.118.0",
     "https://esm.sh/iceberg-js@^0.8.1?target=denonext": "https://esm.sh/iceberg-js@0.8.1?target=denonext"

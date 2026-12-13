@@ -74,6 +74,7 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
   const composing = useRef(false);
   const [selectionPosition, setSelectionPosition] = useState<number | null>(null);
   const embedded = variant === 'embedded';
+  const textSize = theme === 'review' ? 'text-6xl md:text-8xl' : 'text-6xl md:text-9xl';
   const fieldWidth = fillWidth ? '100%' : inputWidth;
   const assignInputRef = useCallback((node: HTMLInputElement | null) => {
     inputRef.current = node;
@@ -109,7 +110,16 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
   useEffect(() => {
     if (!manageFocus) return;
     // Standard test mode retains its existing focus behavior.
-    if (autoFocus) keepFocus();
+    if (autoFocus) {
+      keepFocus();
+      // Closing a native dialog may return focus while this field is still
+      // read-only. Chromium then leaves the caret outside the input and drops
+      // subsequent keystrokes. Restore it just when the empty field reopens.
+      const field = inputRef.current;
+      if (field && !disabled && !field.value && document.activeElement === field) {
+        field.setSelectionRange(0, 0);
+      }
+    }
 
     // Re-focus after interactions elsewhere
     const handleGlobalClick = (e: MouseEvent) => {
@@ -133,7 +143,7 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
   }, [disabled, value, manageFocus, autoFocus]);
 
   return (
-    <div className={embedded ? 'lwi-embedded' : `relative flex justify-center items-center h-64 md:h-80 px-4 group transition-[width,max-width] duration-300 ease-out ${fitToContent ? 'w-fit max-w-full mx-auto' : 'w-full'}`} data-input-variant={variant} data-word-length={showWordBlocks ? targetLetters.length : undefined}>
+    <div className={embedded ? 'lwi-embedded' : `relative flex justify-center items-center ${theme === 'review' ? 'h-[clamp(10rem,22dvh,16rem)]' : 'h-64 md:h-80'} px-4 group transition-[width,max-width] duration-300 ease-out ${fitToContent ? 'w-fit max-w-full mx-auto' : 'w-full'}`} data-input-variant={variant} data-word-length={showWordBlocks ? targetLetters.length : undefined}>
       <style>{`
         @keyframes shake {
           0%, 100% { transform: translateX(0); }
@@ -159,13 +169,15 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
           filter: drop-shadow(0 0 12px rgba(239, 68, 68, 0.18));
         }
         .theme-review-idle::placeholder {
-          color: rgba(127, 29, 29, 0.55) !important;
+          color: #c58688 !important;
+          font-size: 2rem;
+          letter-spacing: 0.025em;
         }
       `}</style>
       {/* Hidden element to measure text width for adaptive resizing */}
       {!fillWidth && <span
         ref={spanRef}
-        className={embedded ? 'lwi-measure' : "invisible absolute font-serif text-6xl md:text-9xl tracking-[0.04em] whitespace-pre pointer-events-none"}
+        className={embedded ? 'lwi-measure' : `invisible absolute font-serif ${!value && theme === 'review' ? 'text-[2rem]' : textSize} tracking-[0.04em] whitespace-pre pointer-events-none`}
         aria-hidden="true"
       >
         {value || placeholder || ''}
@@ -202,7 +214,7 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
             readOnly={disabled}
             spellCheck="false"
             style={embedded ? undefined : { width: fieldWidth, maxWidth }}
-            className={embedded ? `lwi-input font-serif lwi-status-${status}` : `bg-transparent border-b-4 outline-none py-8 text-center font-serif text-6xl md:text-9xl tracking-[0.04em] transition-[width,color,border-color,filter,transform] duration-300 ease-out focus:ring-0 ${fillWidth ? 'placeholder:text-[clamp(2.75rem,5vw,5.5rem)] placeholder:text-[#888ba5] placeholder-shown:text-ellipsis' : 'placeholder:text-mid-charcoal/30'} ${
+            className={embedded ? `lwi-input font-serif lwi-status-${status}` : `bg-transparent border-b-4 outline-none py-8 text-center font-serif ${textSize} tracking-[0.04em] transition-[width,color,border-color,filter,transform] duration-300 ease-out focus:ring-0 ${theme === 'review' ? 'placeholder:text-[2rem] placeholder:text-[#c58688]' : fillWidth ? 'placeholder:text-[clamp(2.75rem,5vw,5.5rem)] placeholder:text-[#888ba5] placeholder-shown:text-ellipsis' : 'placeholder:text-mid-charcoal/30'} ${
               status === 'correct' 
                 ? `status-correct ${fillWidth ? '' : 'scale-105'}`
                 : status === 'wrong' 

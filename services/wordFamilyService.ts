@@ -1,5 +1,6 @@
 /**
- * Local word-family detection — no LLM or remote dictionary lookup.
+ * Legacy principal-parts API. For role labels, multiple senses, and the learner's
+ * complete paradigm use lookupFamilies from wordFamilyStudy.ts.
  * The bundled verb lemma tables load only when an unresolved "-ed" form needs them.
  *
  * When a user types an inflected form (e.g. "went", "shoes", "takes", "walked"),
@@ -149,9 +150,8 @@ export function createWordFamilyDetector(loadVerb: () => Promise<(word: string) 
   };
 }
 
-// Keep the documented package entry point. Common inputs use only the small
-// irregular-verb table and plural rules; no WordNet tables are fetched for them.
+// Only unresolved -ed forms need the small precomputed verb index.
 export const detectWordFamily = createWordFamilyDetector(async () => {
-  const { default: lemmatizer } = await import('wink-lemmatizer');
-  return word => lemmatizer.verb(word);
+  const { default: lemmas } = await import('../scripts/edVerbs.ts');
+  return word => lemmas[word];
 });

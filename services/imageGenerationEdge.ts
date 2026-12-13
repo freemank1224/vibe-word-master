@@ -1,6 +1,6 @@
-import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
-import { processAndUploadImage } from './imageProcessAndUpload';
-import { decodeImageGenerationError } from './imageGenerationFeedback';
+import { isSupabaseConfigured, supabase } from '../lib/supabaseClient.ts';
+import { processAndUploadImage } from './imageProcessAndUpload.ts';
+import { decodeImageGenerationError } from './imageGenerationFeedback.ts';
 
 export type ImageGenerationProviderId = 'openai' | 'letsmakesail' | 'newapi' | 'tokendance' | 'edge' | 'cache';
 
@@ -12,10 +12,11 @@ export type ImageGenerationEdgeRequest = {
   force?: boolean; // Force regeneration, skip cache
   requestId?: string;
   expectedUserId?: string;
+  preferServerPersist?: boolean;
 };
 
 export type ImageGenerationEdgeResult = {
-  dataUrl: string | null; // null for cache hits
+  dataUrl: string | null; // null for cache hits and server-stored library images
   providerId: ImageGenerationProviderId;
   model?: string | null;
   // New fields for shared image storage
@@ -52,7 +53,9 @@ export const requestImageGenerationViaEdge = async (
       prompt: request.promptOverride,
       partOfSpeech: request.partOfSpeech,
       force: request.force || false,
+      // Older functions ignore the opt-in and still return client-persistable bytes.
       clientPersist: true,
+      ...(request.preferServerPersist ? { preferServerPersist: true } : {}),
     },
   });
 
@@ -76,13 +79,21 @@ export const requestImageGenerationViaEdge = async (
     };
   }
 
-  // Generated: dataUrl is present (backward compatible)
+  if (request.preferServerPersist && data?.source === 'generated' &&
+      data.persistMode === 'server' && data.publicUrl && data.assetId) {
+    return {
+      dataUrl: null, publicUrl: data.publicUrl, assetId: data.assetId,
+      providerId, model: data.model ?? null, source: 'generated', persistMode: 'server',
+    };
+  }
+
+  // Direct consumers use the bytes. Old deployments and failed server uploads
+  // also supply them so the browser can still persist or display the image.
   if (typeof data?.dataUrl !== 'string' || data.dataUrl.length === 0) {
     throw new Error('image-generate returned empty dataUrl');
   }
 
   // Client-managed persistence: convert to WebP in-browser and upload.
-  // This is the reliable path (edge-function WebP encoding is unreliable).
   if (data?.persistMode === 'client') {
     try {
       const { data: current } = await supabase.auth.getSession();

@@ -2,39 +2,24 @@
  * Minimax-backed Pronunciation Service
  *
  * Strategy:
- * 1) localStorage URL cache hit
- * 2) direct Storage CDN URL (word.audio_url) if known
+ * 1) a prepared recording (including a confirmed offline fallback)
+ * 2) direct Storage CDN URL (word.audio_url), then the persistent URL cache
  * 3) Supabase Edge Function /pronunciation (global dedup + generation)
  * 4) local tiny-voca synthesis in the browser (offline / MiniMax unavailable,
  *    or forced via the AccountPanel "prefer local TTS" toggle)
  * 5) system WebSpeech as the last resort
  */
 
-import { buildPronunciationCandidates } from './pronunciationSources.ts';
+import { buildPronunciationCandidates, safePronunciationUrl } from './pronunciationSources.ts';
 import { audioCacheManager } from './audioCache.ts';
 import { WORD_LEARNING_CONFIG } from '../config/wordLearningConfig.ts';
-import { LOCAL_TTS_SOURCE_NAME, isLocalTtsPreferred, isLocalTtsSupportedLang, synthesizeLocalTts } from './localTtsService.ts';
+import { getLocalTtsSpeed, LOCAL_TTS_SOURCE_NAME, isLocalTtsPreferred, isLocalTtsSupportedLang, synthesizeLocalTts } from './localTtsService.ts';
 
 export interface PronunciationSource {
   name: string;
   getAudioUrl: (word: string, lang?: string) => Promise<string | null>;
   priority: number;
 }
-
-const audioElementCache = new Map<string, HTMLAudioElement>();
-let currentPlayingKey: string | null = null;
-
-const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-const isSupabasePronunciationUrl = (url: string): boolean => {
-  return /https:\/\/[^.]+\.supabase\.co\/functions\/v1\/pronunciation\?/.test(url);
-};
-
-const appendRetryQuery = (url: string, attempt: number): string => {
-  if (attempt <= 0) return url;
-  const separator = url.includes('?') ? '&' : '?';
-  return `${url}${separator}_retry=${attempt}&_ts=${Date.now()}`;
-};
 
 const stripTransientQueryParams = (url: string): string => {
   return url
@@ -43,19 +28,13 @@ const stripTransientQueryParams = (url: string): string => {
     .replace(/[?&]$/, '');
 };
 
-const switchToRelaxedUniquenessMode = (url: string): string => {
-  if (!url.includes('uniqueness_mode=strict')) return url;
-  return url.replace('uniqueness_mode=strict', 'uniqueness_mode=relaxed');
-};
-
 const getSupabaseUrl = (): string | null => {
   // process.env.SUPABASE_URL is statically replaced by vite.config.ts `define` at build time.
   const url = process.env.SUPABASE_URL || '';
   if (url) return url;
   // localStorage cache as last resort (populated elsewhere if needed)
   if (typeof window !== 'undefined') {
-    const cached = localStorage.getItem('vibe_supabase_url');
-    if (cached) return cached;
+    try { return localStorage.getItem('vibe_supabase_url'); } catch { return null; }
   }
   return null;
 };
@@ -75,18 +54,9 @@ export const rememberRecordedPronunciation = (word: string, url: string, lang = 
 const supabaseProxySource: PronunciationSource = {
   name: 'Supabase Minimax Proxy',
   priority: 0,
-  getAudioUrl: async (word: string, lang: string = 'en') => {
-    const supabaseUrl = getSupabaseUrl();
-    if (!supabaseUrl) return null;
-
-    const match = supabaseUrl.match(/https:\/\/([^.]+)\.supabase\.co/);
-    if (!match) return null;
-
-    const projectId = match[1];
-    const normalizedWord = word.toLowerCase().trim();
-    const uniquenessMode = WORD_LEARNING_CONFIG.pronunciation.uniquenessMode;
-    return `https://${projectId}.supabase.co/functions/v1/pronunciation?word=${encodeURIComponent(normalizedWord)}&lang=${encodeURIComponent(lang)}&uniqueness_mode=${encodeURIComponent(uniquenessMode)}`;
-  }
+  getAudioUrl: async (word: string, lang: string = 'en') => buildPronunciationCandidates({
+    word, lang, supabaseUrl: getSupabaseUrl(), uniquenessMode: WORD_LEARNING_CONFIG.pronunciation.uniquenessMode,
+  })[0] ?? null,
 };
 
 const tinyVocaSource: PronunciationSource = {
@@ -103,369 +73,241 @@ const webSpeechFallback: PronunciationSource = {
 
 const sources: PronunciationSource[] = [supabaseProxySource, tinyVocaSource, webSpeechFallback];
 
-const playAudioFromUrl = async (url: string, cacheKey: string, word: string): Promise<boolean> => {
-  return new Promise((resolve) => {
+const DEFAULT_TIMEOUT = 8000;
+const MAX_PREPARED = 300;
+const DIRECT_SOURCE = 'Storage CDN (direct)';
+const failure = { success: false, sourceUsed: 'None' };
+interface Recording {
+  audio: HTMLAudioElement;
+  sourceUsed: string;
+}
+
+// The direct URL and local preference are part of the identity. Changing a
+// recording or the speed slider must invalidate a warmed fallback as well.
+function recordingKey(word: string, lang: string, directUrl?: string | null, preferred?: string) {
+  return JSON.stringify([word.toLowerCase().trim().replace(/\s+/g, ' '), lang, safePronunciationUrl(directUrl),
+    preferred || (isLocalTtsPreferred() ? LOCAL_TTS_SOURCE_NAME : ''), getLocalTtsSpeed()]);
+}
+const prepared = new Map<string, Recording>();
+const loading = new Map<string, Promise<Recording | null>>();
+let preloadController = new AbortController();
+let playback: AbortController | undefined;
+let playbackKey: string | undefined;
+
+function release(audio: HTMLAudioElement) {
+  try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch { /* Already detached. */ }
+}
+
+// A pause alone produces no ended event. Explicit cancellation must settle
+// every listener and pending play promise without starting another source.
+function useAudio(audio: HTMLAudioElement, signal: AbortSignal, timeoutMs: number, preloadUrl?: string): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', fail);
+      audio.removeEventListener('loadeddata', done);
+      audio.removeEventListener('canplaythrough', done);
+      audio.removeEventListener('ended', done);
+      audio.removeEventListener('error', fail);
+      audio.removeEventListener('abort', fail);
+      if (!ok && !preloadUrl) {
+        try { audio.pause(); audio.currentTime = 0; } catch { /* Already detached. */ }
+      }
+      resolve(ok);
+    };
+    const done = () => finish(true);
+    const fail = () => finish(false);
+    const timer = setTimeout(fail, timeoutMs);
+    signal.addEventListener('abort', fail, { once: true });
+    audio.addEventListener('error', fail);
+    audio.addEventListener('abort', fail);
     try {
-      let audio: HTMLAudioElement;
-      const cachedAudio = audioElementCache.get(cacheKey);
-
-      if (cachedAudio && cachedAudio.src === url) {
-        audio = cachedAudio;
+      if (!preloadUrl) {
+        audio.addEventListener('ended', done);
+        audio.currentTime = 0;
+        audio.play()?.catch(fail);
       } else {
-        audio = new Audio(url);
-        // No crossOrigin: word audio is plain playback (no Web Audio analysis),
-        // and Storage CDN URLs are served without CORS headers. Setting
-        // crossOrigin='anonymous' here would make direct-Storage loads fail.
-        audioElementCache.set(cacheKey, audio);
+        audio.addEventListener('loadeddata', done);
+        audio.addEventListener('canplaythrough', done);
+        audio.preload = 'auto';
+        audio.src = preloadUrl;
+        if (audio.readyState >= 2) done();
       }
-
-      let resolved = false;
-      const cleanup = () => {
-        if (!resolved) {
-          resolved = true;
-          audio.removeEventListener('ended', onEnded);
-          audio.removeEventListener('error', onError);
-          audio.removeEventListener('abort', onAbort);
-        }
-      };
-
-      const onEnded = () => {
-        cleanup();
-        currentPlayingKey = null;
-        resolve(true);
-      };
-
-      const onError = () => {
-        cleanup();
-        currentPlayingKey = null;
-        resolve(false);
-      };
-
-      const onAbort = () => {
-        cleanup();
-        currentPlayingKey = null;
-        resolve(false);
-      };
-
-      audio.addEventListener('ended', onEnded);
-      audio.addEventListener('error', onError);
-      audio.addEventListener('abort', onAbort);
-
-      currentPlayingKey = cacheKey;
-      audio.currentTime = 0;
-      const playPromise = audio.play();
-      if (playPromise) {
-        playPromise.catch(() => {
-          cleanup();
-          currentPlayingKey = null;
-          resolve(false);
-        });
-      }
-    } catch {
-      resolve(false);
-    }
+    } catch { fail(); }
   });
-};
+}
 
-const playAudioWithResilience = async (url: string, cacheKey: string, word: string): Promise<{ success: boolean; playedUrl: string }> => {
-  const isSupabaseUrl = isSupabasePronunciationUrl(url);
-  const maxAttempts = isSupabaseUrl ? 2 : 1;
-
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const attemptUrl = appendRetryQuery(url, attempt);
-    const success = await playAudioFromUrl(attemptUrl, cacheKey, word);
-    if (success) {
-      return { success: true, playedUrl: attemptUrl };
-    }
-    if (attempt < maxAttempts - 1) {
-      await wait(200 * (attempt + 1));
-    }
+async function prepareRecording(
+  word: string, lang: string, directUrl: string | null | undefined, preferred: string | undefined,
+  timeoutMs: number, signal: AbortSignal, skip?: string,
+): Promise<Recording | null> {
+  const direct = safePronunciationUrl(directUrl);
+  const cachedUrl = audioCacheManager.get(word, lang);
+  const candidates = buildPronunciationCandidates({
+    word, lang, directUrl: direct, cachedUrl, supabaseUrl: getSupabaseUrl(),
+    uniquenessMode: WORD_LEARNING_CONFIG.pronunciation.uniquenessMode,
+  });
+  // The Edge Function already handles retry and endpoint failover. Repeating
+  // its URL with cache-busting parameters can spawn multiple paid syntheses.
+  const localFirst = preferred ? preferred === LOCAL_TTS_SOURCE_NAME : isLocalTtsPreferred();
+  const queue: (string | null)[] = candidates;
+  if (isLocalTtsSupportedLang(lang)) {
+    if (localFirst) queue.unshift(null); else queue.push(null);
   }
+  // Share one network budget across the direct URL, stale cache and proxy.
+  let deadline = 0;
+  for (const candidate of queue) {
+    if (signal.aborted) return null;
+    const url = candidate ?? await synthesizeLocalTts(word, lang);
+    if (signal.aborted) return null;
+    if (!url || url === skip) continue;
+    const local = url.startsWith('blob:');
+    if (!local && !deadline) deadline = Date.now() + timeoutMs;
+    const remaining = local ? timeoutMs : deadline - Date.now();
+    if (remaining <= 0) continue;
 
-  if (isSupabaseUrl && url.includes('uniqueness_mode=strict')) {
-    const relaxedUrl = switchToRelaxedUniquenessMode(url);
-    const relaxedSuccess = await playAudioFromUrl(appendRetryQuery(relaxedUrl, 1), cacheKey, word);
-    if (relaxedSuccess) {
-      return { success: true, playedUrl: relaxedUrl };
+    // Plain playback only: direct Storage audio may not send CORS headers.
+    const audio = new Audio();
+    if (await useAudio(audio, signal, remaining, url) && !signal.aborted) {
+      const sourceUsed = local ? LOCAL_TTS_SOURCE_NAME : url === direct ? DIRECT_SOURCE
+        : url === cachedUrl ? 'Persistent Cache' : supabaseProxySource.name;
+      if (!local && url !== cachedUrl) audioCacheManager.set(word, lang, url, sourceUsed);
+      return { audio, sourceUsed };
     }
+    release(audio);
+    if (!signal.aborted && url === cachedUrl) audioCacheManager.delete(word, lang);
   }
+  return null;
+}
 
-  return { success: false, playedUrl: url };
-};
-
-export const stopCurrentAudio = async (): Promise<void> => {
-  if (currentPlayingKey) {
-    const cachedAudio = audioElementCache.get(currentPlayingKey);
-    if (cachedAudio) {
-      try {
-        cachedAudio.pause();
-        cachedAudio.currentTime = 0;
-      } catch {
+function prepare(
+  word: string, lang: string, directUrl?: string | null, preferred?: string,
+  timeoutMs = DEFAULT_TIMEOUT, skip?: string,
+): Promise<Recording | null> {
+  const key = recordingKey(word, lang, directUrl, preferred);
+  const warmed = prepared.get(key);
+  if (warmed) {
+    prepared.delete(key);
+    if (!warmed.audio.error) {
+      prepared.set(key, warmed);
+      return Promise.resolve(warmed);
+    }
+    release(warmed.audio);
+  }
+  const pending = loading.get(key);
+  if (pending) return pending;
+  const { signal } = preloadController;
+  const work = prepareRecording(word, lang, directUrl, preferred, timeoutMs, signal, skip).then(recording => {
+    if (signal.aborted) {
+      if (recording) release(recording.audio);
+      return null;
+    }
+    if (recording) {
+      prepared.set(key, recording);
+      if (prepared.size > MAX_PREPARED) {
+        for (const [oldKey, old] of prepared) {
+          if (oldKey === playbackKey) continue;
+          prepared.delete(oldKey);
+          release(old.audio);
+          break;
+        }
       }
     }
-    currentPlayingKey = null;
-  }
-};
+    return recording;
+  }).finally(() => { if (loading.get(key) === work) loading.delete(key); });
+  loading.set(key, work);
+  return work;
+}
 
-export const playWordPronunciation = async (
-  word: string,
-  lang: string = 'en',
-  preferredSource?: string,
-  directUrl?: string | null
-): Promise<{ success: boolean; sourceUsed: string }> => {
-  const cacheKey = `${word}-${lang}`;
-  await stopCurrentAudio();
-
-  // The AccountPanel "prefer local TTS" toggle must win UNIFORMLY: when it is
-  // on, neither the persistent cache nor a MiniMax directUrl may preempt the
-  // local source — those only serve as fallbacks. An explicit preferredSource
-  // argument still wins over the toggle.
-  const preferLocal = !preferredSource && isLocalTtsPreferred();
-
-  if (!preferLocal) {
-    const cachedUrl = audioCacheManager.get(word, lang);
-    if (cachedUrl) {
-      const success = await playAudioFromUrl(cachedUrl, cacheKey, word);
-      if (success) return { success: true, sourceUsed: 'Persistent Cache' };
-      audioCacheManager.delete(word, lang);
-    }
-  }
-
-  // Prefer a known direct Storage CDN URL (already-generated asset) — this
-  // bypasses the edge function entirely for a true, cacheable download. Only
-  // fall through to the edge-function source loop (which generates server-side)
-  // if no direct URL is available or it fails to play. Skipped while the
-  // prefer-local toggle is on (see above).
-  if (directUrl && !preferLocal) {
-    const result = await playAudioWithResilience(directUrl, cacheKey, word);
-    if (result.success) {
-      audioCacheManager.set(word, lang, stripTransientQueryParams(result.playedUrl), 'Storage CDN (direct)');
-      return { success: true, sourceUsed: 'Storage CDN (direct)' };
-    }
-  }
-
-  // The AccountPanel "prefer local TTS" toggle promotes tiny-voca above the
-  // online sources; an explicit preferredSource argument still wins.
-  const preferredName = preferredSource || (isLocalTtsPreferred() ? LOCAL_TTS_SOURCE_NAME : undefined);
-  let sortedSources = [...sources].sort((a, b) => a.priority - b.priority);
-  if (preferredName) {
-    const preferred = sortedSources.find(s => s.name === preferredName);
-    if (preferred) {
-      sortedSources = [preferred, ...sortedSources.filter(s => s.name !== preferredName)];
-    }
-  }
-
-  for (const source of sortedSources) {
-    if (source.name === 'Browser TTS Fallback') {
-      const success = await playWithWebSpeech(word, lang);
-      if (success) {
-        return { success: true, sourceUsed: source.name };
-      }
-      continue;
-    }
-
-    const audioUrl = await source.getAudioUrl(word, lang);
-    if (!audioUrl) continue;
-    const result = await playAudioWithResilience(audioUrl, cacheKey, word);
-    if (result.success) {
-      // blob: URLs (local tiny-voca synthesis) die with the page session and
-      // must never be written into the persistent localStorage cache.
-      if (!result.playedUrl.startsWith('blob:')) {
-        audioCacheManager.set(word, lang, stripTransientQueryParams(result.playedUrl), source.name);
-      }
-      return { success: true, sourceUsed: source.name };
-    }
-  }
-
-  return { success: false, sourceUsed: 'None' };
-};
-
-const playWithWebSpeech = async (word: string, lang: string): Promise<boolean> => {
-  return new Promise((resolve) => {
-    if (typeof window === 'undefined' || !window.speechSynthesis) {
-      resolve(false);
-      return;
-    }
-
+function playWithWebSpeech(word: string, lang: string, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted || typeof window === 'undefined' || !window.speechSynthesis) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const finish = (ok: boolean) => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
+      resolve(ok);
+    };
+    const cancel = () => {
+      finish(false);
+      window.speechSynthesis.cancel();
+    };
+    const timer = setTimeout(cancel, 15000);
+    signal.addEventListener('abort', cancel, { once: true });
     try {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(word);
       utterance.lang = lang === 'en-GB' ? 'en-GB' : 'en-US';
       utterance.rate = 0.9;
-      utterance.pitch = 1;
-      utterance.volume = 1;
-      utterance.onend = () => resolve(true);
-      utterance.onerror = () => resolve(false);
+      utterance.onend = () => finish(true);
+      utterance.onerror = () => finish(false);
       window.speechSynthesis.speak(utterance);
-    } catch {
-      resolve(false);
-    }
+    } catch { finish(false); }
   });
+}
+
+export const stopCurrentAudio = async (): Promise<void> => {
+  playback?.abort();
+  playback = undefined;
+  playbackKey = undefined;
 };
 
-export const preloadAudio = async (word: string, lang: string = 'en'): Promise<boolean> => {
-  const cacheKey = `${word}-${lang}`;
-
-  const cachedUrl = audioCacheManager.get(word, lang);
-  if (cachedUrl) {
-    const audio = new Audio(cachedUrl);
-    audio.preload = 'auto';
-    audioElementCache.set(cacheKey, audio);
-    return true;
+export const playWordPronunciation = async (
+  word: string, lang = 'en', preferredSource?: string, directUrl?: string | null,
+): Promise<{ success: boolean; sourceUsed: string }> => {
+  playback?.abort();
+  const controller = new AbortController();
+  playback = controller;
+  const key = recordingKey(word, lang, directUrl, preferredSource);
+  playbackKey = key;
+  const { signal } = controller;
+  const play = async () => {
+    const webFirst = preferredSource === webSpeechFallback.name;
+    if (webFirst && await playWithWebSpeech(word, lang, signal)) return { success: true, sourceUsed: webSpeechFallback.name };
+    let skip: string | undefined;
+    for (let attempt = 0; attempt < 2 && !signal.aborted; attempt++) {
+      const recording = await prepare(word, lang, directUrl, preferredSource, DEFAULT_TIMEOUT, skip);
+      if (!recording || signal.aborted) break;
+      if (await useAudio(recording.audio, signal, 15000)) return { success: true, sourceUsed: recording.sourceUsed };
+      if (signal.aborted) break;
+      if (prepared.get(key) === recording) prepared.delete(key);
+      skip = recording.audio.src;
+      release(recording.audio);
+      // Autoplay may be blocked. Do not start any more network requests for
+      // the same word if this was already the offline fallback.
+      if (skip.startsWith('blob:')) break;
+    }
+    if (!webFirst && await playWithWebSpeech(word, lang, signal)) return { success: true, sourceUsed: webSpeechFallback.name };
+    return failure;
+  };
+  // Waiting for a shared preload or model must not keep the previous word's
+  // playback button busy after the user leaves or starts another recording.
+  const cancelled = new Promise<typeof failure>(resolve => signal.addEventListener('abort', () => resolve(failure), { once: true }));
+  try { return await Promise.race([play(), cancelled]); }
+  finally {
+    if (playback === controller) {
+      playback = undefined;
+      playbackKey = undefined;
+    }
   }
-
-  const source = sources[0];
-  const url = await source.getAudioUrl(word, lang);
-  if (!url) return false;
-
-  const audio = new Audio(url);
-  audio.preload = 'auto';
-  audioElementCache.set(cacheKey, audio);
-  audioCacheManager.set(word, lang, url, source.name);
-  return true;
-};
-
-/**
- * Robustly preload a word's pronunciation so it plays with ZERO network at test time.
- *
- * Unlike `preloadAudio` above (which returns immediately without confirming the bytes
- * actually arrived), this awaits a real media event (loadeddata/canplaythrough), with a
- * timeout. Only on confirmed success does it warm `audioElementCache` + `audioCacheManager`,
- * so a later `playWordPronunciation` → `playAudioFromUrl` reuses the warmed <audio> element
- * (same src) and never hits the network.
- *
- * Mirrors playWordPronunciation's self-heal: if a persistently-cached URL fails to load,
- * that entry is evicted so play-time rebuilds it fresh (and play-time resilience retries).
- */
-// Load a single URL into an HTMLAudioElement and resolve only once a real media
-// event fires (loadeddata/canplaythrough) or the timeout elapses. Resolves with
-// the warmed element on success, null on failure/timeout. No crossOrigin — word
-// audio is plain playback and Storage CDN URLs are served without CORS headers.
-const loadAudioElement = (url: string, timeoutMs: number): Promise<HTMLAudioElement | null> => {
-  return new Promise((resolve) => {
-    let settled = false;
-    const audio = new Audio();
-    audio.preload = 'auto';
-
-    const finish = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      audio.removeEventListener('loadeddata', onReady);
-      audio.removeEventListener('canplaythrough', onReady);
-      audio.removeEventListener('error', onFail);
-      audio.removeEventListener('abort', onFail);
-      if (!ok) {
-        try { audio.removeAttribute('src'); audio.load(); } catch { /* ignore */ }
-      }
-      resolve(ok ? audio : null);
-    };
-
-    const onReady = () => finish(true);
-    const onFail = () => finish(false);
-    const timer = setTimeout(() => finish(false), timeoutMs);
-
-    // Attach listeners BEFORE assigning src so we never miss the event.
-    audio.addEventListener('loadeddata', onReady);
-    audio.addEventListener('canplaythrough', onReady);
-    audio.addEventListener('error', onFail);
-    audio.addEventListener('abort', onFail);
-
-    audio.src = url;
-
-    // Some browsers sync-ready already-cached resources without firing an event.
-    if (audio.readyState >= 2) {
-      finish(true);
-    }
-  });
 };
 
 export const preloadWordAudio = async (
-  word: string,
-  lang: string = 'en',
-  timeoutMs: number = 8000,
-  directUrl?: string | null
-): Promise<boolean> => {
-  const cacheKey = `${word}-${lang}`;
+  word: string, lang = 'en', timeoutMs = DEFAULT_TIMEOUT, directUrl?: string | null,
+): Promise<boolean> => Boolean(await prepare(word, lang, directUrl, undefined, timeoutMs));
 
-  // Already warmed and ready — nothing to do.
-  const existing = audioElementCache.get(cacheKey);
-  if (existing && existing.readyState >= 2) {
-    return true;
-  }
-
-  // Build candidate URLs in priority order:
-  //   1. The word's known direct Storage CDN URL (word.audio_url) — a true,
-  //      cacheable download that BYPASSES the edge function entirely.
-  //   2. The persistent URL cache (may be a direct or edge URL from prior use).
-  //   3. The edge-function URL — generates+caches server-side if the asset
-  //      isn't ready yet. Always tried last so a stale direct/cache URL can't
-  //      cause a preload failure the edge function could have recovered.
-  // With the prefer-local toggle on, local synthesis runs BEFORE these so a
-  // warmed session stays network-free and MiniMax audio only serves as a
-  // fallback when synthesis fails.
-  if (isLocalTtsPreferred() && isLocalTtsSupportedLang(lang)) {
-    const localUrl = await synthesizeLocalTts(word, lang);
-    if (localUrl) {
-      const audio = await loadAudioElement(localUrl, timeoutMs);
-      if (audio) {
-        audioElementCache.set(cacheKey, audio);
-        return true;
-      }
-    }
-  }
-
-  const persistentUrl = audioCacheManager.get(word, lang);
-  const candidates = getRecordedPronunciationUrls(word, directUrl, lang);
-
-  for (let i = 0; i < candidates.length; i++) {
-    const candidate = candidates[i];
-    const fromDirect = i === 0 && !!directUrl;
-    const audio = await loadAudioElement(stripTransientQueryParams(candidate), timeoutMs);
-    if (audio) {
-      audioElementCache.set(cacheKey, audio);
-      audioCacheManager.set(
-        word,
-        lang,
-        stripTransientQueryParams(candidate),
-        fromDirect ? 'Storage CDN (direct)' : 'Supabase Minimax Proxy'
-      );
-      return true;
-    }
-    // This candidate failed. If it was the persistent cache URL, evict it so a
-    // later play-time call doesn't reuse a known-bad URL. Direct/edge URLs are
-    // not eviction candidates (we don't own their lifecycle here).
-    if (candidate === persistentUrl) {
-      audioCacheManager.delete(word, lang);
-    }
-  }
-
-  // Every network candidate failed (offline, edge function down). Synthesize
-  // locally with tiny-voca so the strict START gate still passes; the blob
-  // URL is session-only, so nothing is written to the persistent cache here.
-  if (isLocalTtsSupportedLang(lang)) {
-    const localUrl = await synthesizeLocalTts(word, lang);
-    if (localUrl) {
-      const audio = await loadAudioElement(localUrl, timeoutMs);
-      if (audio) {
-        audioElementCache.set(cacheKey, audio);
-        return true;
-      }
-    }
-  }
-  return false;
-};
+export const preloadAudio = preloadWordAudio;
 
 export const clearAudioCache = (): void => {
-  audioElementCache.forEach((audio) => {
-    try {
-      audio.pause();
-      audio.src = '';
-    } catch {
-    }
-  });
-  audioElementCache.clear();
-  // 保留持久缓存，不再在测试结束时清空
+  void stopCurrentAudio();
+  preloadController.abort();
+  preloadController = new AbortController();
+  loading.clear();
+  prepared.forEach(({ audio }) => release(audio));
+  prepared.clear();
 };
 
 export const getAvailableSources = (): PronunciationSource[] => {

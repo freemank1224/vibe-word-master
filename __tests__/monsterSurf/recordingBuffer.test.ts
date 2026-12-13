@@ -15,7 +15,10 @@ function deferred<T>() {
 }
 const response = () => ({ ok: true, headers: new Headers(), blob: async () => new Blob(['a complete word recording'], { type: 'audio/mpeg' }) } as Response);
 
-function fixture(t: TestContext, options: { manualFetch?: boolean; manualDecode?: boolean; sources?: (word: string) => string[] } = {}) {
+function fixture(t: TestContext, options: {
+  manualFetch?: boolean; manualDecode?: boolean; sources?: (word: string) => string[];
+  synthesize?: (word: string) => Promise<Blob | null>; preferLocal?: () => boolean;
+} = {}) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const calls: { url: string; signal: AbortSignal; task: ReturnType<typeof deferred<Response>>; finished: boolean }[] = [];
   const elements: FakeAudio[] = [];
@@ -49,6 +52,7 @@ function fixture(t: TestContext, options: { manualFetch?: boolean; manualDecode?
   t.mock.method(URL, 'revokeObjectURL', (source: string) => { revoked.push(source); blobs.delete(source); });
   const buffer = new SurfRecordingBuffer({
     resolveSources: options.sources ?? (word => [remote(word)]),
+    synthesize: options.synthesize, preferLocal: options.preferLocal,
     onSourceReady: (word, source) => ready.push([word, source]),
   });
   t.after(() => {
@@ -62,6 +66,42 @@ function fixture(t: TestContext, options: { manualFetch?: boolean; manualDecode?
     finishCalls: () => { for (const call of calls) if (!call.finished) { call.finished = true; call.task.resolve(response()); } },
   };
 }
+
+test('healthy recorded audio skips model loading and local synthesis for the entire round', async t => {
+  const synthesize = t.mock.fn(async () => new Blob(['voice']));
+  const { buffer, calls } = fixture(t, { synthesize });
+  await buffer.prepare(deck(20), { mode: 'fixed' });
+  assert.equal(calls.length, 20);
+  assert.equal(synthesize.mock.callCount(), 0);
+});
+
+test('local preference prepares one validated blob per word without fetching or persisting URLs', async t => {
+  const synthesize = t.mock.fn(async () => new Blob(['voice']));
+  const { buffer, calls, blobs, ready, elements } = fixture(t, { synthesize, preferLocal: () => true });
+  await buffer.prepare(deck(2), { mode: 'fixed' });
+  assert.equal(synthesize.mock.callCount(), 2);
+  assert.equal(calls.length, 0);
+  assert.equal(blobs.size, 2);
+  assert.equal(elements.length, 2);
+  assert.deepEqual(ready, []);
+  buffer.dispose();
+  assert.equal(blobs.size, 0);
+});
+
+test('missing recordings use local synthesis once, and unavailable preferred synthesis falls back to recordings', async t => {
+  const synthesize = t.mock.fn(async (word: string) => word === 'word0' ? new Blob(['voice']) : null);
+  let preferLocal = false;
+  const { buffer, calls, ready, automaticFetch } = fixture(t, { synthesize, preferLocal: () => preferLocal, manualFetch: true });
+  const pending = buffer.prepare(deck(1), { mode: 'fixed' });
+  calls[0].task.resolve(new Response('', { status: 404 }));
+  await pending;
+  preferLocal = true;
+  automaticFetch();
+  await buffer.ensure('word1');
+  assert.equal(synthesize.mock.callCount(), 2);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(ready, [['word1', remote('word1')]]);
+});
 
 test('fixed fifty-word rounds download all files with four workers and replay entirely from prepared bytes', async t => {
   const { buffer, calls, blobs, finishCalls } = fixture(t, { manualFetch: true });
@@ -340,5 +380,16 @@ test('permanent HTTP failures are not automatically retried', async t => {
   const prepared = buffer.prepare(deck(1), { mode: 'fixed' });
   calls[0].task.resolve(new Response('', { status: 404 }));
   await assert.rejects(prepared, SurfRecordingLoadError);
+  assert.equal(calls.length, 1);
+});
+
+test('when local synthesis is available a stalled recording cannot hold a worker for 30 seconds', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { buffer, calls } = fixture(t, { manualFetch: true, synthesize: async () => new Blob(['voice']) });
+  const pending = buffer.prepare(deck(1), { mode: 'fixed' });
+  t.mock.timers.tick(10000);
+  await flush();
+  assert.equal(calls[0].signal.aborted, true);
+  await pending;
   assert.equal(calls.length, 1);
 });

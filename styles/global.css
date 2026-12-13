@@ -81,3 +81,11 @@
 @media (prefers-reduced-motion: reduce) {
   .animate-in, .animate-out { animation-duration: .01ms !important; }
 }
+
+/* Keep the family and validation actions above the fixed footer on short
+   desktop screens, so choosing one doesn't scroll the target out of view. */
+@media (min-width: 1200px) and (max-height: 910px) {
+  .word-entry-drill > [data-input-variant] { height: clamp(14rem, calc(100vh - 34rem), 20rem); }
+  .word-entry-drill > .word-entry-choice { margin-top: 0.5rem; }
+  .word-entry-choice > div { gap: 0.5rem; padding-block: 1rem; }
+}

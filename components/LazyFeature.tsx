@@ -48,6 +48,7 @@ export function createLazyFeature<P extends object>(
   load: () => Promise<{ default: React.ComponentType<P> }>,
   label: string,
   overlay = false,
+  loadingScreen = false,
 ): React.FC<P> {
   const Feature = lazy(load);
   const DeferredFeature: React.FC<P> = (props) => {
@@ -59,7 +60,11 @@ export function createLazyFeature<P extends object>(
       // user-requested reload reliably clears that registry; never auto-reload
       // because an unrelated feature may have unsaved input.
       <FeatureLoadBoundary label={label} isZh={isZh} overlay={overlay} onClose={onClose} onRetry={() => window.location.reload()}>
-        <Suspense fallback={null}>
+        <Suspense fallback={loadingScreen ? (
+          <div role="status" className="min-h-screen flex items-center justify-center text-electric-blue animate-pulse">
+            {isZh ? '正在加载…' : 'Loading…'}
+          </div>
+        ) : null}>
           <Feature {...props} />
         </Suspense>
       </FeatureLoadBoundary>

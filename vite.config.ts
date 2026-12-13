@@ -33,7 +33,32 @@ export default defineConfig(({ mode }) => {
         host: '0.0.0.0',
       },
       envPrefix: ['VITE_', 'SUPABASE_'],
-      plugins: [react()],
+      plugins: [
+        react(),
+        {
+          name: 'word-family-ed-index',
+          enforce: 'pre',
+          async load(id) {
+            if (id === path.resolve(__dirname, 'scripts/verbForms.ts')) {
+              this.addWatchFile(path.resolve(__dirname, 'public/dictionaries/en.dic'));
+              this.addWatchFile(path.resolve(__dirname, 'public/dictionaries/en.aff'));
+              this.addWatchFile(path.resolve(__dirname, 'public/dictionaries/wordlists/primary.txt'));
+              const { default: patterns } = await import('./scripts/verbForms.ts');
+              return `export default ${JSON.stringify(patterns)};`;
+            }
+            if (id === path.resolve(__dirname, 'scripts/adjectiveForms.ts')) {
+              this.addWatchFile(path.resolve(__dirname, 'public/dictionaries/en.dic'));
+              const { default: adjectives } = await import('./scripts/adjectiveForms.ts');
+              return `export default ${JSON.stringify(adjectives)};`;
+            }
+            if (id !== path.resolve(__dirname, 'scripts/edVerbs.ts')) return;
+            // Use the same index as the Node tests, never ship the Node loader
+            // or unrelated WordNet senses to the browser.
+            const { default: lemmas } = await import('./scripts/edVerbs.ts');
+            return `export default JSON.parse(${JSON.stringify(JSON.stringify(lemmas))});`;
+          },
+        },
+      ],
       build: {
         manifest: true,
         rollupOptions: {

@@ -1,4 +1,6 @@
 import type { WordEntry, WordMeaningOption } from '../types.ts';
+import { familyPart, formKey, lookupFamilies, preferFamily } from './wordFamilyStudy.ts';
+import type { WordFamily, WordFamilyRef } from './wordFamilyTypes.ts';
 import { normalizeChineseMeaning } from '../utils/chineseMeaning.ts';
 
 export const MANUAL_PARTS_OF_SPEECH: readonly {
@@ -30,6 +32,8 @@ export interface ManualMeaningDraft {
   partOfSpeech: string;
   meaningZh: string;
   originalKey?: string;
+  /** null explicitly unlinks this sense. Missing values retain a saved link. */
+  wordFamily?: WordFamilyRef | null;
 }
 
 type ManualMeaningIssue =
@@ -51,6 +55,40 @@ export function normalizeManualPartOfSpeech(value?: string | null): string {
 const meaningIdentity = (partOfSpeech: string, meaningZh: string): string =>
   `${partOfSpeech.toLowerCase() || 'na'}::${meaningZh.toLowerCase()}`;
 
+/** A confirmed root belongs to one sense. Store only its reference, never generated forms. */
+function familyForPart(family: WordFamilyRef | null | undefined, part: string): WordFamilyRef | undefined {
+  if (!family || typeof family.headword !== 'string' || !family.headword.trim()) return;
+  if (familyPart[family.kind] === (part === 'aux.' ? 'v.' : part)) {
+    return { kind: family.kind, headword: family.headword.trim() };
+  }
+}
+
+export async function lookupMeaningFamilies(word: string, part: string, preferred?: WordFamilyRef | null) {
+  const families = await lookupFamilies(word, preferred ?? undefined);
+  // Normal entry avoids prompting for every singular noun. Here the learner
+  // has explicitly picked a noun sense, so also offer its regular plural.
+  if (part === 'n.' && !families.some(f => f.kind === 'noun')) {
+    return lookupFamilies(word, { kind: 'noun', headword: formKey(word) });
+  }
+  return families;
+}
+
+/** The lookup only supplies choices. It can never clear or assign a saved sense. */
+export function manualFamilyChoices(draft: ManualMeaningDraft, families: WordFamily[]) {
+  const part = normalizeManualPartOfSpeech(draft.partOfSpeech);
+  const selected = familyForPart(draft.wordFamily, part);
+  const choices = families.filter(family => familyForPart(family, part));
+  if (selected && !choices.some(family => family.headword === selected.headword)) {
+    choices.unshift({ ...selected, forms: [] });
+  }
+  return { selected, choices: preferFamily(choices, selected) };
+}
+
+/** Old schemas can preserve only a single plain definition when the options column is missing. */
+export function requiresMeaningOptions(options?: readonly WordMeaningOption[] | null): boolean {
+  return (options?.length ?? 0) > 1 || !!options?.[0]?.wordFamily;
+}
+
 /** Open the current primary meaning first and retain the other saved meanings. */
 export function manualMeaningDrafts(word?: SavedWordMeanings): ManualMeaningDraft[] {
   const selectedKey = word?.selected_meaning_key;
@@ -66,7 +104,8 @@ export function manualMeaningDrafts(word?: SavedWordMeanings): ManualMeaningDraf
     const partOfSpeech = normalizeManualPartOfSpeech(option.partOfSpeech);
     const identity = meaningIdentity(partOfSpeech, meaningZh);
     if (seen.has(identity)) continue;
-    drafts.push({ partOfSpeech, meaningZh, originalKey: option.key });
+    const wordFamily = familyForPart(option.wordFamily, partOfSpeech);
+    drafts.push({ partOfSpeech, meaningZh, originalKey: option.key, ...(wordFamily && { wordFamily }) });
     seen.add(identity);
   }
 
@@ -119,17 +158,20 @@ export function resolveManualMeanings(drafts: readonly ManualMeaningDraft[], wor
   const draftOptions = drafts.map(draft => {
     const partOfSpeech = normalizeManualPartOfSpeech(draft.partOfSpeech);
     const meaningZh = normalizeChineseMeaning(draft.meaningZh)!;
-    const original = draft.originalKey && originals.find(option => option?.key === draft.originalKey);
-    if (original && normalizeChineseMeaning(original.meaningZh) === meaningZh &&
-      normalizeManualPartOfSpeech(original.partOfSpeech) === partOfSpeech) return original;
-    return { key: meaningIdentity(partOfSpeech, meaningZh), partOfSpeech: partOfSpeech || null, meaningZh, sourceProvider: 'user' };
+    const original = draft.originalKey ? originals.find(option => option?.key === draft.originalKey) : undefined;
+    const wordFamily = familyForPart(draft.wordFamily === undefined ? original?.wordFamily : draft.wordFamily, partOfSpeech);
+    const option: WordMeaningOption = original && normalizeChineseMeaning(original.meaningZh) === meaningZh &&
+      normalizeManualPartOfSpeech(original.partOfSpeech) === partOfSpeech
+      ? original
+      : { key: meaningIdentity(partOfSpeech, meaningZh), partOfSpeech: partOfSpeech || null, meaningZh, sourceProvider: 'user' };
+    return { option, wordFamily };
   });
 
   // A legacy key may coincide with a new generated key. Preserve the original
   // and assign a free key to the other option so the selected key stays unique.
   const reservedKeys = new Set(originals.map(option => option?.key).filter(Boolean));
   const usedKeys = new Set<string>();
-  const meaningOptions = draftOptions.map(option => {
+  const meaningOptions = draftOptions.map(({ option, wordFamily }) => {
     const canKeepKey = originals.includes(option) || !reservedKeys.has(option.key);
     let key = option.key;
     let suffix = 2;
@@ -139,6 +181,11 @@ export function resolveManualMeanings(drafts: readonly ManualMeaningDraft[], wor
       while (reservedKeys.has(key) || usedKeys.has(key)) key = `${base}::${suffix++}`;
     }
     usedKeys.add(key);
+    if (wordFamily) return { ...option, key, wordFamily };
+    if ('wordFamily' in option) {
+      const { wordFamily: _removed, ...otherFields } = option;
+      return { ...otherFields, key };
+    }
     return key === option.key ? option : { ...option, key };
   });
   const primary = meaningOptions[0];

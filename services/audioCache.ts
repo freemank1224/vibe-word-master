@@ -51,6 +51,7 @@ class AudioCacheManager {
   private lruList: LRUEntry[];
   private metadata: CacheMetadata;
   private storageAvailable: boolean;
+  private saveTimer?: ReturnType<typeof setTimeout>;
 
   constructor() {
     this.cache = new Map();
@@ -70,6 +71,7 @@ class AudioCacheManager {
       this.loadFromStorage();
       this.migrateFromOldCache();
       this.cleanupExpired();
+      if (typeof window !== 'undefined') window.addEventListener?.('pagehide', this.flush);
     } else {
       console.warn('⚠️ localStorage not available, using memory-only cache');
     }
@@ -109,7 +111,6 @@ class AudioCacheManager {
       this.updateLRU(key);
       this.metadata.hitCount++;
 
-      console.log(`🎯 Cache HIT for "${word}" (${entry.source})`);
       return entry.url;
     }
 
@@ -121,7 +122,13 @@ class AudioCacheManager {
    * Cache an audio URL
    */
   set(word: string, lang: string = 'en', url: string, source: string): void {
+    if (url.startsWith('blob:')) return;
     const key = this.getCacheKey(word, lang);
+    const existing = this.cache.get(key);
+    if (existing?.url === url && existing.expiresAt > Date.now()) {
+      this.updateLRU(key);
+      return;
+    }
 
     const entry: AudioCacheEntry = {
       url,
@@ -139,10 +146,7 @@ class AudioCacheManager {
       this.evictLRU();
     }
 
-    // Save to localStorage
-    if (this.storageAvailable) {
-      this.saveToStorage();
-    }
+    this.scheduleSave();
   }
 
   /**
@@ -162,7 +166,7 @@ class AudioCacheManager {
     if (this.cache.has(key)) {
       this.cache.delete(key);
       this.lruList = this.lruList.filter(e => e.key !== key);
-      this.saveToStorage();
+      this.scheduleSave();
     }
   }
 
@@ -171,6 +175,8 @@ class AudioCacheManager {
    */
   clear(): void {
     const clearedCount = this.cache.size;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = undefined;
 
     this.cache.clear();
     this.lruList = [];
@@ -217,7 +223,7 @@ class AudioCacheManager {
    * Generate cache key for word and language
    */
   private getCacheKey(word: string, lang: string): string {
-    return `${word.toLowerCase()}-${lang}`;
+    return `${word.toLowerCase().trim().replace(/\s+/g, ' ')}-${lang}`;
   }
 
   /**
@@ -251,9 +257,21 @@ class AudioCacheManager {
     }
   }
 
-  /**
-   * Save cache to localStorage
-   */
+  // A quiz can confirm dozens of recordings in a burst. Update the in-memory
+  // map immediately, then serialize once per window or on page navigation.
+  private scheduleSave(): void {
+    if (!this.storageAvailable || this.saveTimer !== undefined) return;
+    if (typeof window === 'undefined' || !window.addEventListener) return this.saveToStorage();
+    this.saveTimer = setTimeout(this.flush, 150);
+  }
+
+  private flush = () => {
+    if (this.saveTimer === undefined) return;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = undefined;
+    this.saveToStorage();
+  };
+
   private saveToStorage(): void {
     if (!this.storageAvailable) return;
 
@@ -261,18 +279,21 @@ class AudioCacheManager {
       this.metadata.totalEntries = this.cache.size;
       this.metadata.lastCleanup = Date.now();
 
-      const cacheData = JSON.stringify(Object.fromEntries(this.cache));
-      const lruData = JSON.stringify(this.lruList);
-      const metaData = JSON.stringify(this.metadata);
+      let cacheData = JSON.stringify(Object.fromEntries(this.cache));
+      let lruData = JSON.stringify(this.lruList);
+      let metaData = JSON.stringify(this.metadata);
 
-      // Check size before saving
-      const totalSize = cacheData.length + lruData.length + metaData.length;
-
-      if (totalSize > MAX_SIZE_BYTES) {
-        console.warn(`⚠️ Cache size exceeding ${MAX_SIZE_BYTES / 1024 / 1024}MB, triggering cleanup`);
-        this.cleanupExpired();
-        this.evictLRU();
-        return this.saveToStorage(); // Retry after cleanup
+      // A few long URLs can exceed the byte budget below the entry cap.
+      // Always shrink the cache before retrying; do not recurse without progress.
+      while (cacheData.length + lruData.length + metaData.length > MAX_SIZE_BYTES) {
+        if (!this.lruList.length) return;
+        this.lruList.sort((a, b) => a.lastAccess - b.lastAccess);
+        const oldest = this.lruList.splice(0, Math.ceil(this.lruList.length / 4));
+        for (const entry of oldest) this.cache.delete(entry.key);
+        this.metadata.totalEntries = this.cache.size;
+        cacheData = JSON.stringify(Object.fromEntries(this.cache));
+        lruData = JSON.stringify(this.lruList);
+        metaData = JSON.stringify(this.metadata);
       }
 
       localStorage.setItem(CACHE_KEY, cacheData);

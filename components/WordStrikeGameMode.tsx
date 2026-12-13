@@ -48,7 +48,8 @@ import {
   playMiss,
   playShatter,
 } from '../utils/audioFeedback';
-import { playWordPronunciation, preloadWordAudio, stopCurrentAudio } from '../services/pronunciationService';
+import { playWordPronunciation, preloadWordAudio, stopCurrentAudio, clearAudioCache } from '../services/pronunciationService';
+import { forEachWithConcurrency } from '../services/testPreparation';
 
 interface WordStrikeGameModeProps {
   allWords: WordEntry[];
@@ -208,6 +209,7 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
   const rafRef = useRef<number | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
   const pendingTimersRef = useRef<number[]>([]);
+  const preparationRef = useRef<AbortController | null>(null);
 
   const phaseRef = useRef<WordStrikePhase>('INTRO');
   const typedRef = useRef('');
@@ -291,6 +293,10 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
 
   const prepareGame = async () => {
     if (!canPrepare) return;
+    preparationRef.current?.abort();
+    const controller = new AbortController();
+    preparationRef.current = controller;
+    const { signal } = controller;
 
     setPreparationError(null);
     setPhase('PREPARING');
@@ -303,6 +309,7 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
     const smartSelectionEnabled = localStorage.getItem('vibe_ai_selection') === 'true';
     const scopedWords = applyWordStrikeScope(allWords, sessions, scope);
     const selection = await selectWordStrikeWords(scopedWords, sessions, smartSelectionEnabled, roundSize);
+    if (signal.aborted) return;
     setSelectionMode(selection.selectionMode);
     setSelectionOverlapRate(selection.overlapRate);
     setRankingEligible(selection.rankingEligible);
@@ -327,18 +334,20 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
     setAudioProgress({ current: 0, total: selection.words.length });
 
     let completed = 0;
-    for (const word of selection.words) {
+    await forEachWithConcurrency(selection.words, 4, signal, async word => {
       const lang = word.language || 'en';
       try {
         await preloadWordAudio(word.text, lang, 8000, word.audio_url);
       } catch (error) {
         console.warn('[WordStrikeGameMode] preload failed for', word.text, error);
       }
+      if (signal.aborted) return;
       completed += 1;
       setAudioProgress({ current: completed, total: selection.words.length });
-    }
+    });
+    if (signal.aborted) return;
 
-    setSelectionMessage(`All ${selection.words.length} audio files are ready.`);
+    preparationRef.current = null;
     setPhase('READY');
   };
 
@@ -753,13 +762,16 @@ export const WordStrikeGameMode: React.FC<WordStrikeGameModeProps> = ({
     observer.observe(container);
 
     return () => {
+      // Stop the queue before releasing media. Active preload promises settle
+      // during cleanup and must never schedule another word after unmount.
+      preparationRef.current?.abort();
       observer.disconnect();
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
       clearTrackedTimers();
       physics.destroy();
       physicsRef.current = null;
       rendererRef.current = null;
-      void stopCurrentAudio();
+      clearAudioCache();
     };
   }, [clearTrackedTimers]);
 

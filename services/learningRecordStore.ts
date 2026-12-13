@@ -128,7 +128,12 @@ function resultEvent(result: LearningResult, eventId: string, occurredAt: number
 }
 
 export function overlayLearningProgress(userId: string, words: WordEntry[], storage: LearningStorage = localStorage): WordEntry[] {
-  const journal = readLearningJournal(userId, storage);
+  return applyJournal(readLearningJournal(userId, storage), words);
+}
+
+// The snapshot was validated on read and written synchronously. Use the
+// acknowledged data directly instead of parsing the full history again.
+function applyJournal(journal: LearningJournal, words: WordEntry[]): WordEntry[] {
   return words.map(word => {
     const local = journal.words[word.id];
     if (!local) return word;
@@ -149,7 +154,7 @@ export function persistLearningAttempt(userId: string, word: WordEntry, result: 
   const journal = readLearningJournal(userId, storage);
   append(journal, word, event);
   write(userId, journal, storage);
-  return overlayLearningProgress(userId, [word], storage)[0];
+  return applyJournal(journal, [word])[0];
 }
 
 /** Compatibility for callers/V1 data that only possess a final snapshot. */
@@ -165,7 +170,7 @@ export function persistLearningPatch(userId: string, wordId: string, patch: Lear
 export function recordLearningRound(userId: string, roundId: string, occurredAt: number, results: LearningResult[], words: WordEntry[], storage: LearningStorage = localStorage): WordEntry[] {
   if (!userId || !roundId || !validTime(occurredAt)) throw new Error('学习记录缺少用户、局编号或有效时间。');
   const journal = readLearningJournal(userId, storage);
-  if (own(journal.rounds, roundId)) return overlayLearningProgress(userId, words, storage);
+  if (own(journal.rounds, roundId)) return applyJournal(journal, words);
   const source = new Map(words.map(word => [word.id, word]));
   const seen = new Set<string>();
   for (const result of results) {
@@ -178,7 +183,7 @@ export function recordLearningRound(userId: string, roundId: string, occurredAt:
   }
   set(journal.rounds, roundId, occurredAt);
   write(userId, journal, storage);
-  return overlayLearningProgress(userId, words, storage);
+  return applyJournal(journal, words);
 }
 
 /** Accept only a committed server revision. New local events arriving mid-upload remain pending. */

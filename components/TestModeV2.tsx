@@ -13,9 +13,11 @@ import { updateReviewState, getReviewSchedule } from '../services/reviewSchedule
 import { LargeWordInput } from './LargeWordInput';
 import { Confetti } from './Confetti';
 import { MeaningFlipCard } from './MeaningFlipCard';
+import { FamilySummary } from './FamilySummary';
 import { HoverTranslationText } from './HoverTranslationText';
 import { useLanguage } from '../contexts/LanguageContext';
 import { chineseWordMeaning, wordMeaningForLanguage } from '../utils/wordMeaningLocale';
+import { normalizeChineseMeaning } from '../utils/chineseMeaning';
 import { useT } from '../hooks/useT';
 import { forEachWithConcurrency, latestTestWordMeaning, preloadHintImage } from '../services/testPreparation';
 import { WORD_LEARNING_CONFIG } from '../config/wordLearningConfig';
@@ -1516,6 +1518,13 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
         if (!currentReviewWord || !currentReviewItem) return null;
 
         const reviewReasonLabel = getReviewReasonLabel(currentReviewItem.reviewReason, isZh);
+        const confirming = phase === 'REVIEW_CONFIRM';
+        const displayedMeaning = confirming ? chineseWordMeaning(currentReviewWord) : '';
+        const reviewMeaning = confirming ? currentReviewWord.meaning_options?.find(option =>
+          currentReviewWord.selected_meaning_key
+            ? option.key === currentReviewWord.selected_meaning_key
+            : normalizeChineseMeaning(option.meaningZh) === displayedMeaning
+        ) : undefined;
 
         return (
             <div className="fixed top-16 inset-x-0 bottom-0 bg-[#0a0a0a] flex flex-col z-50 text-white overflow-hidden">
@@ -1544,10 +1553,10 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                     </div>
                 </div>
 
-                <div className="flex-1 overflow-y-auto no-scrollbar pb-20">
-                    <div className="flex flex-col items-center justify-center p-6 min-h-[500px] gap-8">
-                        <div className={`${phase === 'REVIEW_SUMMARY' ? 'w-full max-w-3xl' : 'w-fit max-w-[calc(100vw-2rem)]'} rounded-[2rem] border border-red-500/15 bg-gradient-to-b from-[#171012] to-[#0f0a0b] p-8 shadow-[0_24px_80px_rgba(0,0,0,0.55)] ring-1 ring-white/5`}>
-                            <div className="flex flex-col items-center text-center gap-4 mb-8">
+                <div key={phase} className="flex-1 overflow-y-auto no-scrollbar pb-20">
+                    <div className="flex flex-col items-center justify-center p-4 min-h-[500px] gap-8">
+                        <div className={`${phase === 'REVIEW_SUMMARY' || confirming ? 'w-full max-w-3xl' : 'w-fit max-w-[calc(100vw-2rem)]'} rounded-[2rem] border border-red-500/15 bg-gradient-to-b from-[#171012] to-[#0f0a0b] ${phase === 'REVIEW_SUMMARY' ? 'p-8' : 'px-6 py-4'} shadow-[0_24px_80px_rgba(0,0,0,0.55)] ring-1 ring-white/5`}>
+                            <div className={`flex flex-col items-center text-center ${phase === 'REVIEW_SUMMARY' ? 'gap-4 mb-8' : 'gap-2 mb-4'}`}>
                                 <span className="inline-flex items-center rounded-full border border-red-500/25 bg-red-500/10 px-4 py-1 text-[10px] font-mono uppercase tracking-[0.3em] text-red-300">
                                     {phase === 'REVIEW_SUMMARY' ? (isZh ? '复盘概览' : 'Review Summary') : phase === 'REVIEW_DRILL' ? (isZh ? '复习练习' : 'Review Drill') : phase === 'REVIEW_CONFIRM' ? (isZh ? '掌握检查' : 'Mastery Check') : (isZh ? '即时测试' : 'Instant Test')}
                                 </span>
@@ -1575,8 +1584,8 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                                     )}
                                     {phase === 'REVIEW_INSTANT_TEST' && (
                                         <HoverTranslationText
-                                            text="No hints are available now. Only a correct answer will clear this word."
-                                            translation="此阶段不提供提示，只有答对才算真正通过这个单词。"
+                                            text="Listen or use the meaning to spell the word."
+                                            translation="根据发音或释义拼写单词，答对后进入下一题。"
                                         />
                                     )}
                                 </div>
@@ -1648,7 +1657,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                                         maxWidth="calc(100vw - 10rem)"
                                     />
 
-                                    <div className="mt-8 flex justify-center gap-4">
+                                    <div className="mt-3 flex justify-center gap-4">
                                         <button
                                             data-ui-sound="off"
                                             onClick={() => playAudio(currentReviewWord)}
@@ -1669,21 +1678,14 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                             )}
 
                             {phase === 'REVIEW_CONFIRM' && (
-                                <div className="flex flex-col items-center gap-6">
-                                    <div className="mb-2 text-center">
+                                <div className="flex flex-col items-center gap-4">
+                                    <div className="max-w-full break-words text-center">
                                         <p className="text-4xl font-headline tracking-[0.14em] uppercase text-white mb-3">{currentReviewWord.text}</p>
                                         <p className="text-sm text-red-200/90 font-body">{wordMeaningForLanguage(currentReviewWord, isZh)}</p>
                                     </div>
-
-                                    <div className="rounded-2xl border border-red-500/20 bg-red-500/10 px-6 py-4 text-center">
-                                        <p className="text-sm font-mono uppercase tracking-[0.25em] text-red-300 mb-2"><HoverTranslationText text="Drill Complete" translation="练习完成" /></p>
-                                        <p className="text-lg text-white">
-                                            <HoverTranslationText
-                                                text="Do you feel that you have mastered this word now?"
-                                                translation="现在觉得自己已经掌握这个单词了吗？"
-                                            />
-                                        </p>
-                                    </div>
+                                    {(!currentReviewWord.language || /^en(?:-|$)/i.test(currentReviewWord.language)) && (
+                                        <FamilySummary text={currentReviewWord.text} meaning={reviewMeaning} />
+                                    )}
 
                                     <div className="flex flex-wrap justify-center gap-4">
                                         <button
@@ -1729,7 +1731,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                                         maxWidth="calc(100vw - 10rem)"
                                     />
 
-                                    <div className="mt-8 flex justify-center gap-4">
+                                    <div className="mt-3 flex justify-center gap-4">
                                         <button
                                             data-ui-sound="off"
                                             onClick={() => playAudio(currentReviewWord)}
@@ -1750,30 +1752,32 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                             )}
                         </div>
 
-                        <div className="w-full max-w-3xl rounded-3xl border border-red-500/10 bg-[#120c0d] p-6 ring-1 ring-white/5">
-                            <p className="text-[10px] font-mono text-gray-600 uppercase tracking-widest mb-4"><HoverTranslationText text="Review Queue" translation="复习队列" /></p>
-                            <div className="flex flex-wrap gap-3">
-                                {reviewQueue.map((item, index) => {
-                                    const word = allWords.find(w => w.id === item.id);
-                                    if (!word) return null;
+                        {phase !== 'REVIEW_INSTANT_TEST' && (
+                            <div className="w-full max-w-3xl rounded-3xl border border-red-500/10 bg-[#120c0d] p-6 ring-1 ring-white/5">
+                                <p className="text-[10px] font-mono text-gray-600 uppercase tracking-widest mb-4"><HoverTranslationText text="Review Queue" translation="复习队列" /></p>
+                                <div className="flex flex-wrap gap-3">
+                                    {reviewQueue.map((item, index) => {
+                                        const word = allWords.find(w => w.id === item.id);
+                                        if (!word) return null;
 
-                                    const isActive = index === reviewIndex;
-                                    const isPassed = index < reviewIndex;
+                                        const isActive = index === reviewIndex;
+                                        const isPassed = index < reviewIndex;
 
-                                    return (
-                                        <div
-                                            key={item.id}
-                                            className={`rounded-2xl border px-4 py-3 text-sm font-mono transition-all ${isPassed ? 'border-red-500/30 bg-red-500/10 text-red-100' : isActive ? 'border-red-400/40 bg-red-500/10 text-red-200 shadow-[0_0_18px_rgba(185,28,28,0.18)]' : 'border-white/10 bg-white/[0.03] text-gray-400'}`}
-                                        >
-                                            <div className="font-headline tracking-wide text-white mb-1">{word.text}</div>
-                                            <div className="text-[10px] uppercase tracking-[0.2em] opacity-80">
-                                                {getReviewReasonBadge(item.reviewReason, t)}
+                                        return (
+                                            <div
+                                                key={item.id}
+                                                className={`rounded-2xl border px-4 py-3 text-sm font-mono transition-all ${isPassed ? 'border-red-500/30 bg-red-500/10 text-red-100' : isActive ? 'border-red-400/40 bg-red-500/10 text-red-200 shadow-[0_0_18px_rgba(185,28,28,0.18)]' : 'border-white/10 bg-white/[0.03] text-gray-400'}`}
+                                            >
+                                                <div className="font-headline tracking-wide text-white mb-1">{word.text}</div>
+                                                <div className="text-[10px] uppercase tracking-[0.2em] opacity-80">
+                                                    {getReviewReasonBadge(item.reviewReason, t)}
+                                                </div>
                                             </div>
-                                        </div>
-                                    );
-                                })}
+                                        );
+                                    })}
+                                </div>
                             </div>
-                        </div>
+                        )}
                     </div>
                 </div>
             </div>

@@ -1,5 +1,5 @@
-import { supabase } from '../lib/supabaseClient';
-import { compressToWebP } from '../utils/imageUtils';
+import { supabase } from '../lib/supabaseClient.ts';
+import { compressToWebP } from '../utils/imageUtils.ts';
 
 const BUCKET = 'word-images';
 
@@ -13,7 +13,7 @@ export type ProcessAndUploadResult = {
 };
 
 /**
- * 在前端浏览器中：把 base64 PNG/JPEG 转 WebP → 上传 storage → 写 image_assets → 关联 words。
+ * 在前端浏览器中：把 base64 PNG/JPEG 转 WebP → 上传 storage → 写 image_assets。
  *
  * 返回最终 publicUrl。任何步骤失败抛错，调用方可回退到内存 dataUrl 显示并重试。
  */
@@ -52,7 +52,7 @@ export const processAndUploadImage = async (params: {
   if (ulErr) throw new Error(`storage upload failed: ${ulErr.message}`);
 
   const { data: urlData } = supabase.storage.from(BUCKET).getPublicUrl(storagePath);
-  const publicUrl = urlData.publicUrl;
+  const publicUrl = `${urlData.publicUrl}?v=${Date.now()}`;
 
   // 3. 写 image_assets（upsert 按 normalized_word + language 去重，全局共享）
   const { data: asset, error: iaErr } = await supabase
@@ -75,20 +75,6 @@ export const processAndUploadImage = async (params: {
     .select('id')
     .single();
   if (iaErr) throw new Error(`image_assets upsert failed: ${iaErr.message}`);
-
-  // 4. 关联当前用户已激活的同名 words
-  const { data: matchingWords } = await supabase
-    .from('words')
-    .select('id')
-    .or('deleted.is.false,deleted.is.null')
-    .ilike('text', displayWord)
-    .eq('language', language);
-  if (matchingWords && matchingWords.length > 0) {
-    await supabase
-      .from('words')
-      .update({ image_asset_id: asset.id })
-      .in('id', matchingWords.map(w => w.id));
-  }
 
   return { publicUrl, assetId: asset.id, sizeBytes: webpBlob.size };
 };

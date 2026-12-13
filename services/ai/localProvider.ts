@@ -10,6 +10,7 @@ export class LocalProvider implements Partial<AIService> {
   private spell: ReturnType<typeof nspell> | null = null;
   private loadingPromise: Promise<void> | null = null;
   private loadTimeoutMs: number;
+  private readonly suggestions = new Map<string, string | undefined>();
 
   constructor(options: { loadTimeoutMs?: number } = {}) {
     const timeout = options.loadTimeoutMs ?? 8000;
@@ -88,39 +89,51 @@ export class LocalProvider implements Partial<AIService> {
     return this.loadingPromise;
   }
 
-  async validateSpelling(word: string): Promise<{ found: boolean; isValid: boolean; suggestion?: string | null }> {
+  async preload(): Promise<boolean> {
     await this.ensureLoaded();
+    return this.spell !== null;
+  }
 
-    if (!this.spell) {
-      return { found: false, isValid: false };
+  // Generating edit-distance candidates is much costlier than a correct()
+  // lookup. Remember misses too, without caching dictionary load failures.
+  private suggest(word: string): string | undefined {
+    if (this.suggestions.has(word)) return this.suggestions.get(word);
+    const first = this.spell.suggest(word)[0];
+    if (this.suggestions.size >= 128) {
+      this.suggestions.delete(this.suggestions.keys().next().value!);
     }
+    this.suggestions.set(word, first);
+    return first;
+  }
 
+  private checkWord(word: string) {
     const normalizedWord = word.trim();
     const validation = this.resolveWordValidation(normalizedWord);
-    const isValid = validation.isValid;
+    if (validation.isValid) return { found: true, isValid: true, suggestion: validation.normalized };
+    const suggestion = this.suggest(normalizedWord);
+    return suggestion
+      ? { found: true, isValid: false, suggestion }
+      : { found: false, isValid: false };
+  }
 
-    if (isValid) {
-      return {
-        found: true,
-        isValid: true,
-        suggestion: validation.normalized || undefined,
-      };
-    } else {
-      const suggestions = this.spell.suggest(normalizedWord);
+  async validateSpelling(word: string) {
+    await this.ensureLoaded();
+    if (!this.spell) return { found: false, isValid: false };
+    return this.checkWord(word);
+  }
 
-      // If we found a suggestion locally, we treat it as a "hit" to avoid LLM tokens.
-      // If no suggestion is found, it might be a very weird word or a technical term,
-      // so we fallback to LLM.
-      if (suggestions.length > 0) {
-        return {
-          found: true,
-          isValid: false,
-          suggestion: suggestions[0]
-        };
-      }
-
-      return { found: false, isValid: false };
+  // Imports are local only. Fail the batch once if offline instead of
+  // trying both dictionary downloads again for every word in a library.
+  async validateImportWords(words: string[]): Promise<string[]> {
+    await this.ensureLoaded();
+    if (!this.spell) throw new Error('Spelling dictionary unavailable for import');
+    const accepted: string[] = [];
+    for (const word of words) {
+      const result = this.checkWord(word);
+      if (result.isValid) accepted.push(word);
+      else if (result.suggestion) accepted.push(result.suggestion);
     }
+    return accepted;
   }
 
   /**
@@ -129,12 +142,6 @@ export class LocalProvider implements Partial<AIService> {
    * Returns validation result with highlighting and collocation check flag.
    */
   async validatePhrase(phrase: string): Promise<SpellingResult> {
-    await this.ensureLoaded();
-
-    if (!this.spell) {
-      return { isValid: false, error: 'DICT_NOT_LOADED' };
-    }
-
     const trimmedPhrase = phrase.trim();
     const words = trimmedPhrase.split(/\s+/).filter(w => w.length > 0);
 
@@ -149,6 +156,9 @@ export class LocalProvider implements Partial<AIService> {
       };
     }
 
+    await this.ensureLoaded();
+    if (!this.spell) return { isValid: false, error: 'DICT_NOT_LOADED' };
+
     // Validate each word's spelling
     const wordResults = words.map(word => {
       const normalizedWord = word.trim();
@@ -158,7 +168,7 @@ export class LocalProvider implements Partial<AIService> {
         word: normalizedWord,
         isValid: validation.isValid,
         normalized: validation.normalized,
-        suggestion: validation.isValid ? validation.normalized : this.spell.suggest(normalizedWord)?.[0]
+        suggestion: validation.isValid ? validation.normalized : this.suggest(normalizedWord)
       };
     });
 

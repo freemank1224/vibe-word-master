@@ -1,3 +1,4 @@
+import { recordTestAndSyncStats } from './dataService';
 import { createPendingSyncQueue, type NewPendingSync } from './pendingSyncQueueCore.ts';
 
 let queue: ReturnType<typeof createPendingSyncQueue> | undefined;
@@ -11,7 +12,6 @@ const getQueue = () => queue ||= createPendingSyncQueue({
     return data.user?.id || null;
   },
   send: async item => {
-    const { recordTestAndSyncStats } = await import('./dataService');
     return recordTestAndSyncStats(item.testCount, item.correctCount, item.points, item.expectedVersion, {
       eventId: item.id, occurredAt: item.timestamp, userId: item.userId!,
     });

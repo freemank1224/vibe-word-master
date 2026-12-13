@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildImageGenerationBody, getImageGenerationUrls, resolveProviderId, supportsMediumImageQuality } from '../../supabase/functions/image-generate/provider.ts';
+import { buildImageGenerationBody, getImageGenerationUrls, resolveProviderId, supportsMediumImageQuality, tryGenerateByProvider } from '../../supabase/functions/image-generate/provider.ts';
 
 test('OpenAI URLs use the GPT Image request format and correct provider', () => {
   const id = resolveProviderId('https://api.openai.com/v1/images/generations', 'letsmakesail');
@@ -35,4 +35,66 @@ test('fallbacks must support GPT Image 2 quality tiers', () => {
   for (const model of ['ernie-image', 'gpt-image-2-adobe', 'dall-e-3']) {
     assert.equal(supportsMediumImageQuality(model), false);
   }
+});
+
+const gateway = { id: 'newapi', apiKey: 'mock', baseUrl: 'https://primary.example.test', model: 'gpt-image-2' } as const;
+
+test('only a missing route allows a second alias; generation and image download share one deadline', async t => {
+  const calls: string[] = [];
+  const signals: AbortSignal[] = [];
+  const timeout = t.mock.method(AbortSignal, 'timeout');
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push(url);
+    signals.push(init.signal!);
+    if (url.includes('/v1/')) return new Response('route missing', { status: 404 });
+    if (url.includes('/images/')) return Response.json({ data: [{ url: 'https://cdn.example.test/image' }] });
+    return new Response('sample', { headers: { 'content-type': 'image/webp' } });
+  });
+  const result = await tryGenerateByProvider(gateway, 'prompt', true);
+  assert.ok('dataUrl' in result);
+  assert.equal(result.dataUrl, 'data:image/webp;base64,' + btoa('sample'));
+  assert.deepEqual(calls, ['https://primary.example.test/v1/images/generations',
+    'https://primary.example.test/images/generations', 'https://cdn.example.test/image']);
+  assert.equal(new Set(signals).size, 1);
+  assert.deepEqual(timeout.mock.calls.map(call => call.arguments), [[90_000]]);
+});
+
+test('rate limits, provider errors, a bad quality tier and malformed success never replay a billable POST', async t => {
+  const results = [
+    Response.json({}, { status: 429 }), Response.json({}, { status: 500 }),
+    Response.json({}, { status: 401 }), Response.json({ quality: 'low' }), Response.json({}),
+  ];
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => results[calls++]);
+  for (let i = 0; i < results.length; i++) {
+    const result = await tryGenerateByProvider(gateway, 'prompt', false);
+    assert.ok('error' in result);
+    assert.equal(calls, i + 1);
+  }
+});
+
+test('a timed-out provider download allows the fallback with an independent 60-second budget', async t => {
+  const budgets: number[] = [];
+  const controller = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    budgets.push(ms);
+    return budgets.length === 1 ? controller.signal : new AbortController().signal;
+  });
+  const posts: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') posts.push(url);
+    if (url.includes('secondary')) return Response.json({ data: [{ b64_json: 'image' }] });
+    if (url.includes('primary')) return Response.json({ data: [{ url: 'https://cdn.example.test/image' }] });
+    assert.equal(init.signal, controller.signal);
+    controller.abort(new DOMException('Timed out', 'TimeoutError'));
+    init.signal!.throwIfAborted();
+  });
+  const first = await tryGenerateByProvider(gateway, 'prompt', true);
+  assert.ok('error' in first);
+  assert.match(first.error.message, /timeout after 90s/);
+  const second = await tryGenerateByProvider({ ...gateway, baseUrl: 'https://secondary.example.test' }, 'prompt', false);
+  assert.ok('dataUrl' in second);
+  assert.deepEqual(budgets, [90_000, 60_000]);
+  assert.deepEqual(posts, ['https://primary.example.test/v1/images/generations',
+    'https://secondary.example.test/v1/images/generations']);
 });

@@ -84,3 +84,37 @@ test('the total dictionary budget includes hanging response bodies and ignores t
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal((await provider.validateSpelling('hello')).isValid, true, 'late timed-out data must not replace the successful retry');
 });
+
+test('rejects phrases with an invalid word count without downloading the dictionary', async (context) => {
+  const fetch = context.mock.method(globalThis, 'fetch', async (input: string) => dictionaryResponse(input));
+  const provider = new LocalProvider();
+  assert.equal((await provider.validatePhrase('one two three four')).error, 'TOO_MANY_WORDS');
+  assert.equal((await provider.validatePhrase('one')).error, 'TOO_FEW_WORDS');
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('warm-up, interactive checks and local imports share one dictionary download', async (context) => {
+  const fetch = context.mock.method(globalThis, 'fetch', async (input: string) => dictionaryResponse(input));
+  const provider = new LocalProvider();
+  const [loaded, word, batch] = await Promise.all([
+    provider.preload(), provider.validateSpelling('hello'), provider.validateImportWords(['hello', 'world', 'helllo']),
+  ]);
+  assert.equal(loaded, true);
+  assert.equal(word.isValid, true);
+  assert.deepEqual(batch, ['hello', 'world', 'hello']);
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test('a failed dictionary load stops the whole import and a later import can retry', async (context) => {
+  context.mock.method(console, 'error', () => {});
+  let offline = true;
+  const fetch = context.mock.method(globalThis, 'fetch', async (input: string) => {
+    if (offline) throw new Error('offline');
+    return dictionaryResponse(input);
+  });
+  const provider = new LocalProvider();
+  await assert.rejects(provider.validateImportWords(new Array(128).fill('hello')), /dictionary/i);
+  assert.equal(fetch.mock.callCount(), 2);
+  offline = false;
+  assert.deepEqual(await provider.validateImportWords(['hello']), ['hello']);
+});

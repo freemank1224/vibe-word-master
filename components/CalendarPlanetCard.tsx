@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DayStats } from '../types';
 import { useSharedPlanet } from '../features/monster-planet/useSharedPlanet';
 import { PlanetGlobe } from '../features/monster-planet/PlanetGlobe';
-import { PlanetDetail } from '../features/monster-planet/PlanetDetail';
+import { createLazyFeature } from './LazyFeature';
 import { PlanetOwnerLegend } from '../features/monster-planet/PlanetOwnerLegend';
 import { PlanetActivityInbox } from '../features/monster-planet/PlanetActivityInbox';
 import { PlanetUnlockNotice } from '../features/monster-planet/PlanetUnlockNotice';
@@ -12,6 +12,11 @@ import { playCompanionSound, playInteractionSound } from '../utils/companionSoun
 import { CalendarView } from './CalendarView';
 import { useLanguage } from '../contexts/LanguageContext';
 import './CalendarPlanetCard.css';
+
+// The rotating preview does not need the full map, rankings and duel UI.
+const loadPlanet = () => import('../features/monster-planet/PlanetDetail');
+const PlanetDetail = createLazyFeature(() => loadPlanet().then(module => ({ default: module.PlanetDetail })), '星球地图', true, true);
+const preparePlanet = () => { void loadPlanet().catch(() => { /* The dialog provides a retry. */ }); };
 
 type Props = { userId: string; onStudy: () => void; stats: Record<string, DayStats>; tourOpen?: boolean; planet: PlanetPlaySession };
 
@@ -167,6 +172,7 @@ export function CalendarPlanetCard({ stats, tourOpen = false, planet, userId, on
               <PlanetOwnerLegend owners={owners} directory={directory} isZh={isZh} compact />
             </div>
             <button ref={opener} type="button" className="calendar-planet-open"
+              onPointerEnter={preparePlanet} onFocus={preparePlanet}
               aria-label={openLabel} aria-description={previewHint} data-ui-sound="off" aria-haspopup="dialog" onClick={openPlanet}>
               <span className="calendar-planet-open-label">
                 {isZh ? '展开' : 'Expand'}

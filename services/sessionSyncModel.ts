@@ -51,6 +51,17 @@ export function wordMetadata(word: WordEntry) {
     deleted: Boolean(word.deleted),
   };
 }
+
+/** JSONB may reorder keys in a sense or its family. Keep the order of meaning pages significant. */
+export function sessionWordContentKey(word: WordEntry): string {
+  const content = { id: word.id, ...wordMetadata(word) };
+  if (!content.meaning_options.length) return JSON.stringify(content);
+  return JSON.stringify(content, (key, value) => {
+    if (!key || !value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(field => [field, value[field]]));
+  });
+}
+
 export function newWordRow(userId: string, sessionId: string, word: WordEntry) {
   return {
     ...wordMetadata(word), ...(word.planetManual ? { planet_manual: true } : {}), id: word.id, user_id: requireBackupOwner(userId), session_id: sessionId,

@@ -6,6 +6,7 @@ import { normalizeChineseMeaning } from '../utils/chineseMeaning';
 import { chineseWordMeaning } from '../utils/wordMeaningLocale';
 import { playCompanionSound, playInteractionSound } from '../utils/companionSound';
 import { DailyCompanion } from './DailyCompanion';
+import { FamilySummary } from './FamilySummary';
 import './MeaningFlipCard.css';
 
 interface MeaningFlipCardProps {
@@ -110,7 +111,8 @@ export const MeaningFlipCard: React.FC<MeaningFlipCardProps> = ({
   useLayoutEffect(() => {
     if (!isMeaningOverlayOpen || !cardRef.current || !overlayRef.current) return;
 
-    const updatePosition = () => {
+    const updatePosition = (event?: Event) => {
+      if (event?.target === listRef.current) return;
       if (!cardRef.current || !overlayRef.current) return;
       const cardRect = cardRef.current.getBoundingClientRect();
       const overlayRect = overlayRef.current.getBoundingClientRect();
@@ -244,7 +246,7 @@ export const MeaningFlipCard: React.FC<MeaningFlipCardProps> = ({
         >
           <p className="meaning-options-heading font-mono text-xs uppercase tracking-[0.18em] text-electric-blue">{isZh ? '全部常见释义' : 'Common meanings'}</p>
           <DailyCompanion className="meaning-options-reader" pose="read" size={132} />
-          <div ref={listRef} className="min-h-0 overflow-y-auto space-y-2.5">
+          <div ref={listRef} className="min-h-0 overflow-y-auto overscroll-contain space-y-2.5">
             {normalizedMeaningOptions.map((option) => {
               const isSelected = option.key === selectedMeaningKey || (!selectedMeaningKey && option.meaningZh === displayMeaning);
               return (
@@ -263,6 +265,7 @@ export const MeaningFlipCard: React.FC<MeaningFlipCardProps> = ({
                     && (!wordText || option.definitionEn.trim().toLowerCase() !== wordText.trim().toLowerCase()) && (
                     <p className="mt-1 break-words text-xs leading-relaxed text-gray-400">{option.definitionEn}</p>
                   )}
+                  {wordText && option.wordFamily && <FamilySummary text={wordText} meaning={option} compact />}
                 </div>
               );
             })}

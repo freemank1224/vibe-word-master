@@ -43,7 +43,7 @@ export interface AIService {
   /**
    * Validates spelling and provides a suggestion if needed.
    */
-  validateSpelling(word: string, apiKey?: string, endpoint?: string, options?: { skipLLM?: boolean }): Promise<SpellingResult>;
+  validateSpelling(word: string, apiKey?: string, endpoint?: string, options?: { skipLLM?: boolean; signal?: AbortSignal }): Promise<SpellingResult>;
 
   /**
    * Future STT interface (reserved but not activated as per request).
@@ -66,7 +66,7 @@ export interface AIService {
    * Validates if a 2-word phrase is a common collocation.
    * Returns { isCommon: boolean } - true if common, false if uncommon
    */
-  validateCollocation(phrase: string, apiKey?: string, endpoint?: string): Promise<{ isCommon: boolean }>;
+  validateCollocation(phrase: string, apiKey?: string, endpoint?: string, signal?: AbortSignal): Promise<{ isCommon: boolean }>;
 }
 
 export type AIProviderType = 'gemini' | 'openai';

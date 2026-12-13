@@ -1,13 +1,17 @@
 import { useLocalMonsterDay } from '../hooks/useLocalMonsterDay';
-import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { normalizeChineseMeaning } from '../utils/chineseMeaning';
 import { companionSoundEnabled, playCompanionSound, playInteractionSound, setCompanionSoundEnabled, subscribeCompanionSound } from '../utils/companionSound';
 import {
   getManualMeaningIssue,
+  lookupMeaningFamilies,
   MANUAL_PARTS_OF_SPEECH,
+  manualFamilyChoices,
   type ManualMeaningDraft,
 } from '../services/manualWordMeanings';
+import { familyPart, rolesOf } from '../services/wordFamilyStudy';
+import type { WordFamily } from '../services/wordFamilyTypes';
 import { MeaningEditorMascot } from './MeaningEditorMascot';
 
 interface ManualMeaningDialogProps {
@@ -16,12 +20,13 @@ interface ManualMeaningDialogProps {
   onConfirm: (drafts: ManualMeaningDraft[]) => void;
   onCancel?: () => void;
   continuesWithPronunciation?: boolean;
+  familyRole?: string;
 }
 
 const fieldClass = 'mt-1.5 w-full rounded-xl border border-white/20 bg-[#24253d] px-4 py-2.5 font-body text-base text-white shadow-sm focus:border-cyan-300 focus:outline-none focus:ring-2 focus:ring-cyan-300/25';
 const secondaryButton = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl px-3 text-sm font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300 disabled:cursor-not-allowed disabled:opacity-40';
 
-export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel, continuesWithPronunciation }: ManualMeaningDialogProps) {
+export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel, continuesWithPronunciation, familyRole }: ManualMeaningDialogProps) {
   const { isZh } = useLanguage();
   const tr = (en: string, zh: string) => isZh ? zh : en;
   const soundEnabled = useSyncExternalStore(subscribeCompanionSound, companionSoundEnabled, companionSoundEnabled);
@@ -35,6 +40,21 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel, 
   const composing = useRef(false);
   const imeEnter = useRef(false);
   const draft = drafts[page];
+  const [families, setFamilies] = useState<WordFamily[]>([]);
+  const { selected, choices } = manualFamilyChoices(draft, families);
+  const inGroup = familyRole !== undefined;
+  const initialFamily = initialDrafts[0]?.wordFamily;
+  const currentRole = selected && (rolesOf(choices[0], word, isZh)
+    || (selected.kind === initialFamily?.kind && selected.headword === initialFamily.headword ? familyRole : undefined));
+
+  useEffect(() => {
+    if (draft.partOfSpeech !== 'aux.' && !Object.values(familyPart).includes(draft.partOfSpeech)) return;
+    let active = true;
+    void lookupMeaningFamilies(word, draft.partOfSpeech, draft.wordFamily).then(results => {
+      if (active) setFamilies(results);
+    }).catch(() => { /* The saved choice remains editable offline. */ });
+    return () => { active = false; };
+  }, [word, draft.partOfSpeech, draft.wordFamily]);
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -127,9 +147,10 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel, 
         <header className="flex min-h-24 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-white/10 bg-[#22223d] py-4 pl-6 pr-40 sm:pl-8">
           <div className="min-w-0">
             <h2 id="manual-meaning-title" className="font-body text-sm font-semibold text-amber-200">
-              {onCancel ? tr('Edit Chinese meanings', '编辑中文释义') : tr('Add Chinese meanings', '填写中文释义')}
+              {onCancel && !inGroup ? tr('Edit Chinese meanings', '编辑中文释义') : tr('Add Chinese meanings', '填写中文释义')}
             </h2>
             <p id="manual-meaning-word" lang="en" className="mt-0.5 break-words font-serif text-3xl font-bold text-white sm:text-4xl">{word}</p>
+            {currentRole && <p className="mt-1 text-xs text-electric-blue">{currentRole}</p>}
           </div>
           <div className="flex items-center gap-2 text-xs">
             <button data-ui-sound="off" type="button" onClick={hearMonster}
@@ -209,6 +230,25 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel, 
               />
             </label>
             {pageIssue && <p id="manual-meaning-error" role="alert" className="text-sm text-amber-200">{errorText}</p>}
+            {choices.length > 0 && (
+              <label className="flex items-center gap-3 text-sm font-semibold text-slate-200">
+                {tr('Word family (optional)', '关联词族（可选）')}
+                <select
+                  data-testid="meaning-word-family"
+                  className="min-w-0 flex-1 rounded-xl border border-white/20 bg-[#24253d] py-1.5 pl-3 text-sm text-white focus:border-cyan-300 focus:outline-none focus:ring-2 focus:ring-cyan-300/25"
+                  value={selected?.headword ?? ''}
+                  onChange={event => {
+                    const family = choices.find(choice => choice.headword === event.target.value);
+                    updateDraft({ wordFamily: family ? { kind: family.kind, headword: family.headword } : null });
+                  }}
+                >
+                  <option value="">{tr('No link', '不关联')}</option>
+                  {choices.map(family => (
+                    <option key={family.headword} value={family.headword}>{family.headword}</option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
 
           {drafts.length > 1 && (
@@ -235,7 +275,7 @@ export function ManualMeaningDialog({ word, initialDrafts, onConfirm, onCancel, 
         <footer className="flex items-center justify-end gap-3 border-t border-white/10 bg-[#22223d] px-6 py-4 sm:px-8">
           {onCancel && (
             <button type="button" onClick={onCancel} className={`${secondaryButton} border border-white/15 hover:bg-white/10`}>
-              {tr('Cancel', '取消')}
+              {inGroup ? tr('End group · Keep completed words', '结束本组，保留已完成的词') : tr('Cancel', '取消')}
             </button>
           )}
           <button data-ui-sound={issue ? undefined : 'off'} type="submit" className={`${secondaryButton} bg-amber-300 px-5 font-bold text-[#171528] hover:bg-amber-200`}>

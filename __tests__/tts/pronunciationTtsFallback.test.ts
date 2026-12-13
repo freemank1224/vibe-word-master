@@ -220,3 +220,89 @@ test('when local synthesis is unavailable, playback reaches WebSpeech', async ()
   assert.equal(result.success, true);
   assert.equal(result.sourceUsed, 'Browser TTS Fallback');
 });
+
+test('concurrent preloads and playback share one normalized recording and bypass a stale cached proxy', async () => {
+  const { service, elements } = await fixture({ failHttp: false });
+  const url = `${PROJECT}/storage/v1/object/public/word-audio/reef.mp3`;
+  service.rememberRecordedPronunciation('reef', proxyUrl('reef'));
+  const result = await Promise.all([
+    service.preloadWordAudio('Reef', 'en', 500, url),
+    service.preloadWordAudio(' REEF ', 'en', 500, url),
+    service.playWordPronunciation('reef', 'en', undefined, url),
+  ]);
+  assert.deepEqual(result, [true, true, { success: true, sourceUsed: 'Storage CDN (direct)' }]);
+  assert.deepEqual(elements.map(audio => audio.src), [url]);
+});
+
+test('offline preload makes subsequent play network-free, including when the direct URL failed', async () => {
+  const { service, elements } = await fixture({ failHttp: true });
+  const url = `${PROJECT}/storage/v1/object/public/word-audio/grove.mp3`;
+  service.rememberRecordedPronunciation('grove', url);
+  assert.equal(await service.preloadWordAudio('grove', 'en', 500, url), true);
+  assert.equal(elements.length, 3, 'deduplicated direct URL, proxy, then tiny-voca');
+  const playback = await service.playWordPronunciation('grove', 'en', undefined, url);
+  assert.equal(playback.sourceUsed, LOCAL_TTS_SOURCE_NAME);
+  assert.equal(elements.length, 3, 'play reuses the prepared fallback');
+});
+
+test('failed proxy gets one client attempt before local fallback, including a cached proxy', async () => {
+  const { service, elements } = await fixture({ failHttp: true });
+  service.rememberRecordedPronunciation('starfish', proxyUrl('starfish'));
+  const result = await service.playWordPronunciation('starfish');
+  assert.equal(result.sourceUsed, LOCAL_TTS_SOURCE_NAME);
+  assert.equal(elements.length, 2);
+});
+
+test('a stopped playback settles and cannot resume on a fallback source', async t => {
+  const { service, elements } = await fixture({ failHttp: false });
+  t.mock.method(FakeAudio.prototype, 'play', () => new Promise<void>(() => {}));
+  const result = service.playWordPronunciation('jellyfish');
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(elements.length, 1);
+  await service.stopCurrentAudio();
+  assert.equal(await result.then(value => value.success), false);
+  assert.equal(elements.length, 1, 'cancellation must never trigger a fallback');
+});
+
+test('clear cancels unfinished preloads without persisting or reusing late media', async () => {
+  const { service, cachedUrls } = await fixture({ failHttp: false });
+  const preloading = service.preloadWordAudio('marina');
+  service.clearAudioCache();
+  assert.equal(await preloading, false);
+  assert.equal(cachedUrls()['marina-en'], undefined);
+  assert.equal(await service.preloadWordAudio('marina'), true);
+});
+
+test('a warmed recording follows subsequent changes of preference and speed', async () => {
+  const { service, localTts, elements } = await fixture({ failHttp: false });
+  await service.preloadWordAudio('seagull');
+  localTts.setLocalTtsPreferred(true);
+  const local = await service.playWordPronunciation('seagull');
+  assert.equal(local.sourceUsed, LOCAL_TTS_SOURCE_NAME);
+  localTts.setLocalTtsSpeed(0.5);
+  const slow = await service.playWordPronunciation('seagull');
+  assert.equal(slow.sourceUsed, LOCAL_TTS_SOURCE_NAME);
+  assert.equal(elements.length, 3);
+  assert.notEqual(elements[1].src, elements[2].src);
+});
+
+test('warmed element retention is bounded without evicting the active speaker', async t => {
+  const { service, elements } = await fixture({ failHttp: false });
+  service.clearAudioCache();
+  t.mock.method(FakeAudio.prototype, 'play', () => new Promise<void>(() => {}));
+  service.rememberRecordedPronunciation('speaking', proxyUrl('speaking'));
+  const result = service.playWordPronunciation('speaking');
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  try {
+    for (let i = 0; i < 301; i++) {
+      await service.preloadWordAudio(`loading${i}`);
+    }
+    assert.equal(elements.filter(element => element.src).length, 300);
+    assert.equal(elements[0].src, proxyUrl('speaking'));
+    assert.equal(elements[1].src, '');
+  } finally {
+    await service.stopCurrentAudio();
+    await result;
+    service.clearAudioCache();
+  }
+});

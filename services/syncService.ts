@@ -5,7 +5,7 @@
 
 import { supabase } from '../lib/supabaseClient';
 import type { WordEntry, InputSession } from '../types';
-import { createLocalBackupStore, indexedBackupKey, isOwnedLocalBackup, localBackupKey, mapCloudWord, newWordRow, requireBackupOwner, wordMetadata } from './sessionSyncModel.ts';
+import { createLocalBackupStore, indexedBackupKey, isOwnedLocalBackup, localBackupKey, mapCloudWord, newWordRow, requireBackupOwner, sessionWordContentKey, wordMetadata } from './sessionSyncModel.ts';
 import type { LocalBackup, OwnedLocalBackup, SessionWithSync, SyncStatus } from './sessionSyncModel.ts';
 export type { LocalBackup, SessionWithSync, SyncStatus } from './sessionSyncModel.ts';
 
@@ -58,7 +58,7 @@ let backupDbPromise: Promise<IDBDatabase | null> | null = null;
  */
 const getContentHash = (words: WordEntry[]): string => {
   const sorted = [...words].sort((a, b) => a.text.localeCompare(b.text));
-  return sorted.map(w => JSON.stringify({ id: w.id, ...wordMetadata(w) })).join('|');
+  return sorted.map(sessionWordContentKey).join('|');
 };
 
 const canUseIndexedDB = (): boolean => (

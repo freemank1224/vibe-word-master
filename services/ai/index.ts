@@ -5,6 +5,8 @@ import { AISettings, type AITask } from "./settings";
 import { isSupabaseConfigured, supabase } from "../../lib/supabaseClient";
 import { getImageGenerationEdgeDebugInfo, requestImageGenerationViaEdge } from '../imageGenerationEdge';
 import { createLazyResource } from '../../utils/lazyResource';
+import { withinDeadline } from '../dictionaryLookupCache';
+import { createEdgeSpellingCheck } from './spellingEdge';
 
 const readRuntimeEnv = (key: string): string | undefined => {
   const viteEnv = (import.meta as any)?.env;
@@ -21,7 +23,17 @@ const readRuntimeEnv = (key: string): string | undefined => {
 class AIServiceManager implements AIService {
   private loadGemini = createLazyResource(() => import('./geminiProvider').then(({ GeminiProvider }) => new GeminiProvider()));
   private loadOpenAI = createLazyResource(() => import('./openaiProvider').then(({ OpenAIProvider }) => new OpenAIProvider()));
-  private loadLocal = createLazyResource(() => import('./localProvider').then(({ LocalProvider }) => new LocalProvider()));
+  private loadLocal = createLazyResource(() => import('./spellingClient').then(({ SpellingClient }) => new SpellingClient()));
+  private prepareSpelling = createLazyResource(async () => {
+    const local = await this.loadLocal();
+    if (!await local.preload()) throw new Error('Local dictionary unavailable');
+  });
+  private checkEdge = createEdgeSpellingCheck(async (word, signal) => {
+    const { data, error } = await supabase.functions.invoke<SpellingResult>('spelling-check', {
+      body: { word }, signal,
+    });
+    return error ? null : data;
+  }, this.getValidationTimeoutMs(2500));
   private missingSpellingApiKeyWarned = false;
   private spellingEdgeUnavailableWarned = false;
 
@@ -33,10 +45,10 @@ class AIServiceManager implements AIService {
     this.checkAvailability();
   }
 
-  private getValidationTimeoutMs(): number {
-    const raw = readRuntimeEnv('VITE_SPELLING_TIMEOUT_MS') || readRuntimeEnv('SPELLING_TIMEOUT_MS') || '2000';
+  private getValidationTimeoutMs(defaultMs = 2000): number {
+    const raw = readRuntimeEnv('VITE_SPELLING_TIMEOUT_MS') || readRuntimeEnv('SPELLING_TIMEOUT_MS') || defaultMs;
     const parsed = Number(raw);
-    if (!Number.isFinite(parsed)) return 2000;
+    if (!Number.isFinite(parsed)) return defaultMs;
     return Math.max(500, Math.min(5000, parsed));
   }
 
@@ -48,63 +60,12 @@ class AIServiceManager implements AIService {
     );
   }
 
-  private async withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
-    return Promise.race([
-      promise,
-      new Promise<T>((resolve) => setTimeout(() => resolve(fallback), timeoutMs))
-    ]);
-  }
-
   private resolveProviderApiKey(providerType: string): string | undefined {
     const lowered = (providerType || 'gemini').toLowerCase();
     if (lowered === 'openai' || lowered === 'custom') {
       return readRuntimeEnv('OPENAI_API_KEY') || readRuntimeEnv('VITE_OPENAI_API_KEY');
     }
     return readRuntimeEnv('GEMINI_API_KEY') || readRuntimeEnv('VITE_GEMINI_API_KEY');
-  }
-
-  private async validateSpellingViaEdge(word: string): Promise<SpellingResult | null> {
-    if (!isSupabaseConfigured) return null;
-
-    try {
-      const edgeCall = supabase.functions.invoke('spelling-check', {
-        body: { word }
-      });
-
-      const timeoutMs = 2500;
-      const result = await Promise.race([
-        edgeCall,
-        new Promise<{ data: any; error: any }>((resolve) =>
-          setTimeout(() => resolve({ data: null, error: new Error('spelling-check invoke timeout') }), timeoutMs)
-        )
-      ]);
-
-      const { data, error } = result;
-
-      if (error) {
-        if (!this.spellingEdgeUnavailableWarned) {
-          console.warn('spelling-check edge invoke failed, using permissive fallback:', error.message || error);
-          this.spellingEdgeUnavailableWarned = true;
-        }
-        return { isValid: true, serviceError: true };
-      }
-
-      if (typeof data?.isValid === 'boolean') {
-        return {
-          isValid: data.isValid,
-          suggestion: typeof data?.suggestion === 'string' ? data.suggestion : undefined,
-          serviceError: data?.serviceError === true,
-        };
-      }
-
-      return { isValid: true, serviceError: true };
-    } catch (error) {
-      if (!this.spellingEdgeUnavailableWarned) {
-        console.warn('spelling-check edge invocation error, using permissive fallback:', error);
-        this.spellingEdgeUnavailableWarned = true;
-      }
-      return { isValid: true, serviceError: true };
-    }
   }
 
   private async checkAvailability() {
@@ -217,37 +178,45 @@ class AIServiceManager implements AIService {
     return provider.extractWordFromImage(base64Image, apiKey, endpoint);
   }
 
-  async validateSpelling(word: string, apiKey?: string, endpoint?: string, options?: { skipLLM?: boolean }): Promise<SpellingResult> {
-    // 1. Try local validation first
+  // Start only on the word entry screen. Validation remains responsible
+  // for retrying a failed warm-up and for choosing the remote fallback.
+  preloadSpelling() {
+    return this.prepareSpelling().catch(() => {});
+  }
+
+  async validateImportWords(words: string[]) {
     const local = await this.loadLocal();
-    const localResult = await local.validateSpelling(word);
-    if (localResult.found) {
-      console.log(`Local validation hit for: "${word}"`);
-      return { 
-        isValid: localResult.isValid, 
-        suggestion: localResult.suggestion || undefined 
-      };
-    }
+    return local.validateImportWords(words);
+  }
 
-    if (options?.skipLLM) {
-        return { isValid: false, found: false };
+  async validateSpelling(word: string, apiKey?: string, endpoint?: string, options?: { skipLLM?: boolean; signal?: AbortSignal }): Promise<SpellingResult> {
+    const localResult = await this.loadLocal().then(local => local.validateSpelling(word)).catch(() => null);
+    if (localResult?.found) {
+      return { isValid: localResult.isValid, suggestion: localResult.suggestion || undefined };
     }
+    if (options?.skipLLM) return { isValid: false, found: false };
 
-    const edgeResult = await this.validateSpellingViaEdge(word);
-    if (edgeResult) {
-      if (edgeResult.serviceError) {
-        return { isValid: true };
+    if (isSupabaseConfigured) {
+      const result = await this.checkEdge(word, options?.signal);
+      if (result) return result;
+      if (options?.signal?.aborted) return { isValid: false, serviceError: true };
+      if (!this.spellingEdgeUnavailableWarned) {
+        console.warn('Spelling check unavailable, using permissive fallback.');
+        this.spellingEdgeUnavailableWarned = true;
       }
-      return edgeResult;
+      return { isValid: true };
     }
 
-     // 2. Fallback to remote spelling check
+    // 2. Fallback to remote spelling check
     // If explicit args provided (e.g. from testing UI), use them
     if (apiKey) {
        console.log(`Local validation miss for: "${word}", falling back to remote spelling check...`);
        const userProvider = AISettings.getProvider();
        const provider = await this.getProvider(userProvider);
-       return provider.validateSpelling(word, apiKey, endpoint);
+       return withinDeadline(
+         signal => provider.validateSpelling(word, apiKey, endpoint, { signal }),
+         this.getValidationTimeoutMs(), options?.signal,
+       ).catch(() => ({ isValid: false, serviceError: true }));
     }
 
     const { providerType, apiKey: resolvedKey, endpoint: resolvedEndpoint } = this.resolveConfig('TEXT');
@@ -279,10 +248,9 @@ class AIServiceManager implements AIService {
     const timeoutMs = this.getValidationTimeoutMs();
     try {
       const spellingProvider = await this.getProvider(spellingProviderType);
-      return await this.withTimeout(
-        spellingProvider.validateSpelling(word, spellingApiKey, spellingEndpoint),
-        timeoutMs,
-        { isValid: true }
+      return await withinDeadline(
+        signal => spellingProvider.validateSpelling(word, spellingApiKey, spellingEndpoint, { signal }),
+        timeoutMs, options?.signal,
       );
     } catch (error) {
       console.warn(`Remote spelling check failed, fallback to permissive mode for "${word}":`, error);
@@ -308,18 +276,14 @@ class AIServiceManager implements AIService {
    * Returns validation result with highlighting and collocation check flag.
    */
   async validatePhrase(phrase: string): Promise<SpellingResult> {
-    // Use LocalProvider for phrase validation
-    const local = await this.loadLocal();
-    if (local.validatePhrase) {
-      return await local.validatePhrase(phrase);
-    }
-    // Fallback: just validate as a single word
-    return await this.validateSpelling(phrase);
+    const result = await this.loadLocal().then(local => local.validatePhrase(phrase)).catch(() => null);
+    if (!result || result.error === 'DICT_NOT_LOADED') return { isValid: false, serviceError: true };
+    return result;
   }
 
   /**
    * Validates if a 2-word phrase is a common collocation.
-   * Returns { isCommon: boolean } with 5-second timeout and graceful degradation.
+   * Returns { isCommon: boolean } with a configurable deadline and graceful degradation.
    */
   async validateCollocation(phrase: string): Promise<{ isCommon: boolean }> {
     // Re-check availability in case it changed
@@ -333,25 +297,19 @@ class AIServiceManager implements AIService {
     try {
       // Timeout protection (default 2s, configurable)
       const timeoutMs = this.getValidationTimeoutMs();
-      const result = await Promise.race([
-        this.performCollocationCheck(phrase),
-        new Promise<{ isCommon: boolean }>((resolve) =>
-          setTimeout(() => resolve({ isCommon: true }), timeoutMs)
-        )
-      ]);
-      return result;
+      return await withinDeadline(signal => this.performCollocationCheck(phrase, signal), timeoutMs);
     } catch (error) {
       console.error('Collocation check failed:', error);
       return { isCommon: true }; // Conservative degradation
     }
   }
 
-  private async performCollocationCheck(phrase: string): Promise<{ isCommon: boolean }> {
+  private async performCollocationCheck(phrase: string, signal: AbortSignal): Promise<{ isCommon: boolean }> {
     const { providerType, apiKey, endpoint } = this.resolveConfig('TEXT');
     const provider = await this.getProvider(providerType);
 
     if (provider.validateCollocation) {
-      return await provider.validateCollocation(phrase, apiKey, endpoint);
+      return await provider.validateCollocation(phrase, apiKey, endpoint, signal);
     }
     // Fallback: assume common
     return { isCommon: true };

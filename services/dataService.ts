@@ -1,6 +1,11 @@
 
 import { supabase } from '../lib/supabaseClient';
 import {
+  DICTIONARY_CONFIG, fetchLocalWordList, libraryError, summarizeLibrary, verifyLoadedLibraries,
+  type LibraryVerificationResult,
+} from './libraryVerification.ts';
+export { DICTIONARY_CONFIG, fetchLocalWordList, type LibraryVerificationResult };
+import {
   InputSession,
   PuzzleGameSummary,
   PuzzleLeaderboardEntry,
@@ -13,6 +18,9 @@ import {
   WordStrikeLeaderboardMetric,
   WordStrikeLeaderboardScope,
 } from '../types';
+import { libraryTagBatches, summarizeLibrarySessions } from './librarySessions.ts';
+import { resolveMissingImageUrls } from './imageLibrary.ts';
+import { requiresMeaningOptions } from './manualWordMeanings.ts';
 import { compressToWebP } from '../utils/imageUtils';
 import { aiService } from './ai';
 import { getShanghaiDateString } from '../utils/timezone';
@@ -60,175 +68,32 @@ const executeWordsMutationWithCompatibility = async <T>(
 
   wordsMeaningFieldsSupported = false;
   // Old schemas can store a single definition, but dropping the options
-  // would silently discard the extra pages. Let the caller keep its backup.
+  // would discard extra pages or a confirmed family. Keep the caller's backup.
   if (requiresMeaningOptions) return result;
   console.warn(`[dataService] ${context}: words table missing meaning columns, retrying without new fields.`);
   return fallback();
 };
 
-const triggerPronunciationGeneration = async (word: string, lang: string = 'en'): Promise<void> => {
-  try {
-    // process.env.SUPABASE_URL is statically replaced by vite.config.ts `define` at build time.
-    const supabaseUrl = process.env.SUPABASE_URL || '';
-    if (!supabaseUrl) return;
-    const uniquenessMode = WORD_LEARNING_CONFIG.pronunciation.uniquenessMode;
-    const endpoint = `${supabaseUrl}/functions/v1/pronunciation?word=${encodeURIComponent(word)}&lang=${encodeURIComponent(lang)}&uniqueness_mode=${encodeURIComponent(uniquenessMode)}`;
-    const response = await fetch(endpoint, { method: 'GET' });
-
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
-      console.warn(
-        `[pronunciation-trigger] ${word} (${lang}) failed with ${response.status} ${response.statusText}`,
-        {
-          endpoint,
-          uniquenessMode,
-          error: errorText.slice(0, 500) || '(empty response body)'
-        }
-      );
-      return;
-    }
-
-    const source = response.headers.get('X-Pronunciation-Source');
-    if (source) {
-      console.log(`[pronunciation-trigger] ${word} (${lang}) succeeded via ${source}`);
-    }
-  } catch (error) {
-    console.warn(`[pronunciation-trigger] failed for ${word}:`, error);
-  }
-};
-
-const triggerPronunciationBatch = (items: { text: string; language?: string | null }[]) => {
-  if (!items || items.length === 0) return;
-  const uniqueMap = new Map<string, { text: string; language?: string | null }>();
-  for (const item of items) {
-    const key = `${item.text.toLowerCase().trim()}::${(item.language || 'en').trim()}`;
-    if (!uniqueMap.has(key)) uniqueMap.set(key, item);
-  }
-
-  const queue = Array.from(uniqueMap.values());
-  const concurrency = 2;
-
-  const worker = async () => {
-    while (queue.length > 0) {
-      const next = queue.shift();
-      if (!next) break;
-      await triggerPronunciationGeneration(next.text, next.language || 'en');
-    }
-  };
-
-  for (let i = 0; i < concurrency; i++) {
-    void worker();
-  }
-
-  void supabase.functions.invoke('pronunciation-rebuild', {
-    body: {
-      action: 'process_generation_jobs',
-      limit: 20,
-      uniqueness_mode: WORD_LEARNING_CONFIG.pronunciation.uniquenessMode,
-    },
-  }).catch((error) => {
-    console.warn('[pronunciation-jobs] trigger retry worker failed:', error?.message || error);
-  });
-};
-
-// 与 image_assets 服务端一致的归一化（toLowerCase + 折叠空白）。
-// image_assets 的唯一键是 (normalized_word, language)，所以客户端必须用同一算法构造查询键。
-const normalizeWord = (text: string): string =>
-  text.toLowerCase().trim().replace(/\s+/g, ' ');
-
-/**
- * 按 (normalized_word, language) 批量查询全局已就绪的 image_assets。
- * 图片在 image_assets 是跨用户共享的（无 user_id，唯一键 normalized_word+language），
- * 因此任一用户的词只要 asset 存在且 status='ready' 即可命中。
- *
- * 返回 Map: `${normalized}::${language}` -> { id, public_url }
- *
- * 分块查询：大词库（如 CET-4 ~2500 词首次全 null）时，单次 .in() 的 URL 会过长而失败，
- * 因此按 ASSET_QUERY_CHUNK 分批拉取再合并。
- */
-const ASSET_QUERY_CHUNK = 200;
-
-const fetchReadyAssetMap = async (
-  entries: { text: string; language?: string | null }[],
-  assertCurrent: () => void = () => {},
-): Promise<Map<string, { id: string; public_url: string }>> => {
-  assertCurrent();
-  const result = new Map<string, { id: string; public_url: string }>();
-  if (!entries || entries.length === 0) return result;
-
-  const normalizeds: string[] = [];
-  const languages = new Set<string>();
-  const seen = new Set<string>();
-  for (const e of entries) {
-    const nw = normalizeWord(e.text);
-    const lang = (e.language || 'en').trim();
-    const k = `${nw}::${lang}`;
-    if (!seen.has(k)) {
-      seen.add(k);
-      normalizeds.push(nw);
-      languages.add(lang);
+// Manual entry already plays the word during the drill. Reuse the same
+// in-flight or prepared audio instead of issuing a second proxy GET.
+async function warmSavedPronunciations(items: { text: string; language?: string | null; audio_url?: string | null }[]) {
+  const { preloadWordAudio } = await import('./pronunciationService');
+  let index = 0;
+  async function worker() {
+    while (index < items.length) {
+      const item = items[index++];
+      await preloadWordAudio(item.text, item.language || 'en', 8000, item.audio_url);
     }
   }
-  if (normalizeds.length === 0) return result;
+  await Promise.all([worker(), worker()]);
+}
 
-  const langList = Array.from(languages);
-  for (let i = 0; i < normalizeds.length; i += ASSET_QUERY_CHUNK) {
-    assertCurrent();
-    const chunk = normalizeds.slice(i, i + ASSET_QUERY_CHUNK);
-    // PostgREST 的 .in() 是按列的 OR；跨列组合在客户端按完整 key 精确匹配，结果正确。
-    const { data: assets } = await supabase
-      .from('image_assets')
-      .select('id, normalized_word, language, public_url')
-      .eq('status', 'ready')
-      .in('normalized_word', chunk)
-      .in('language', langList);
-    assertCurrent();
-    for (const a of assets || []) {
-      result.set(`${a.normalized_word}::${a.language}`, { id: a.id, public_url: a.public_url });
-    }
-  }
-  return result;
-};
+const triggerPronunciationBatch = (items: { text: string; language?: string | null; audio_url?: string | null }[]) => {
+  if (!items.length) return;
+  void warmSavedPronunciations(items).catch(error => console.warn('[pronunciation] Warm-up failed:', error));
 
-/**
- * 读时兜底（安全网）：对 image_asset_id 仍为 null 的词，按 (normalized_word, language)
- * 查全局共享图，命中则回写 image_asset_id（持久化 + 内存同步）。
- *
- * 无论词从哪个入口进入（save / modify / 字典批量导入 / 历史数据），开卡即可被捞回。
- * 这是唯一能兜住所有入口的环节，因此优先级最高。
- */
-const backfillMissingImageAssets = async (rows: any[], assertCurrent: () => void = () => {}): Promise<void> => {
-  assertCurrent();
-  const missing = (rows || []).filter(r => r && !r.image_asset_id && !r.deleted);
-  if (missing.length === 0) return;
-
-  const assetMap = await fetchReadyAssetMap(missing.map(r => ({ text: r.text, language: r.language })), assertCurrent);
-  assertCurrent();
-  if (assetMap.size === 0) return;
-
-  const assetToWordIds = new Map<string, string[]>();
-  for (const r of missing) {
-    const nw = normalizeWord(r.text);
-    const lang = (r.language || 'en').trim();
-    const asset = assetMap.get(`${nw}::${lang}`);
-    if (!asset) continue;
-    r.image_asset_id = asset.id; // 内存同步，供本次 mapping 直接拿到 image_asset_id
-    const arr = assetToWordIds.get(asset.id) || [];
-    arr.push(r.id);
-    assetToWordIds.set(asset.id, arr);
-  }
-
-  for (const [assetId, wordIds] of assetToWordIds) {
-    assertCurrent();
-    const { error } = await supabase
-      .from('words')
-      .update({ image_asset_id: assetId })
-      .in('id', wordIds);
-    assertCurrent();
-    if (error) {
-      console.warn(`[backfillMissingImageAssets] update failed for asset ${assetId}: ${error.message}`);
-    }
-  }
+  // One learner's save must not start a global rebuild of unrelated recordings.
+  // Maintenance actions remain available to administrators.
 };
 
 // Helper to get current user ID
@@ -274,148 +139,44 @@ export const getImageUrl = (path: string | null | undefined): string | null => {
   return data.publicUrl;
 };
 
-const IMAGE_ASSET_URL_HEAL_FLAG = 'vibe_word_img_url_heal_v1';
-
-/**
- * 一次性自愈：修复 image_assets 里被【双重 URL 编码】的 public_url。
- *
- * 背景：旧版 imageProcessAndUpload.ts 用 encodeURIComponent 预编码词再交给 getPublicUrl，
- * 后者又编一次 → 多词短语（如 "get up"）的 public_url 变成 get%2520up.webp，
- * 而 storage 实际存的 key 是解码后的 "get up"，于是 400 加载失败。单词无空格不受影响。
- *
- * 写 image_assets 需要登录身份（anon 被 RLS 挡），所以由前端登录后调用。
- * localStorage 标记保证每个客户端只跑一次；坏数据被任意一个客户端修完后，
- * 后续客户端 SELECT 命中 0 行，自然 no-op。
- */
-export const healDoubleEncodedImageUrls = async (): Promise<number> => {
-  if (typeof window !== 'undefined' && window.localStorage.getItem(IMAGE_ASSET_URL_HEAL_FLAG)) {
-    return 0;
-  }
-  try {
-    // 取所有 normalized_word 含空格的 asset（双重编码只可能出现在多词短语上）
-    const { data: rows, error } = await supabase
-      .from('image_assets')
-      .select('id, language, normalized_word, public_url')
-      .like('normalized_word', '* *');
-    if (error) throw error;
-
-    const broken = (rows || []).filter((r: any) => typeof r.public_url === 'string' && r.public_url.includes('%2520'));
-    let fixed = 0;
-    for (const r of broken) {
-      const word = String(r.normalized_word || '').trim();
-      const lang = String(r.language || 'en').trim();
-      // 与修复后的上传逻辑一致：传未编码路径，getPublicUrl 单次编码
-      const storagePath = `images/${lang}/${word}.webp`;
-      const { data: urlData } = supabase.storage.from('word-images').getPublicUrl(storagePath);
-      const { error: ue } = await supabase
-        .from('image_assets')
-        .update({ public_url: urlData.publicUrl, storage_path: storagePath })
-        .eq('id', r.id);
-      if (!ue) fixed += 1;
-    }
-
-    // 只有全部修完（或本就无坏数据）才打标，避免部分失败时漏修；失败则下次登录重试
-    if (typeof window !== 'undefined' && fixed === broken.length) {
-      window.localStorage.setItem(IMAGE_ASSET_URL_HEAL_FLAG, '1');
-    }
-    if (fixed > 0) console.log(`[image-heal] fixed ${fixed}/${broken.length} double-encoded image_assets rows`);
-    return fixed;
-  } catch (e) {
-    console.warn('[image-heal] skipped:', e);
-    return 0;
-  }
-};
-
-
 const loadUserData = async (userId: string, { assertCurrent }: UserReadContext) => {
   assertCurrent();
-  // Fetch Sessions (Filtered: Not deleted)
-  const { data: sessionsData, error: sessionsError } = await supabase
-    .from('sessions')
-    .select('*')
+  // The two first pages are independent. Keep later word pages ordered and
+  // check the account again at every network boundary.
+  const sessionsQuery = supabase.from('sessions')
+    .select('id,library_tag,created_at,target_count,deleted')
     .eq('user_id', userId)
-    .or('deleted.eq.false,deleted.is.null') // Ensure we only get active sessions
+    .or('deleted.eq.false,deleted.is.null')
     .order('created_at', { ascending: false });
-  assertCurrent();
-    
-  if (sessionsError) {
-      console.error("Supabase Error fetching sessions:", sessionsError.message);
-      throw new Error(`Failed to load sessions: ${sessionsError.message}`);
-  }
 
   // Fetch Words (Filtered: Not deleted) - with pagination to handle > 1000 words
   const wordsData: any[] = [];
-  let page = 0;
   const PAGE_SIZE = 1000;
-  let hasMore = true;
-  
-  while (hasMore) {
+  const fetchPage = (from: number) => supabase.from('words')
+    .select('*,image_asset:image_assets!words_image_asset_id_fkey(status,public_url)')
+    .eq('user_id', userId)
+    .or('deleted.eq.false,deleted.is.null')
+    .order('id')
+    .range(from, from + PAGE_SIZE - 1);
+  const [sessionResult, firstPage] = await Promise.all([sessionsQuery, fetchPage(0)]);
+  assertCurrent();
+  if (sessionResult.error) throw new Error(`Failed to load sessions: ${sessionResult.error.message}`);
+  let page = firstPage;
+  while (true) {
+    if (page.error) throw new Error(`Failed to load words: ${page.error.message}`);
+    wordsData.push(...(page.data ?? []));
+    if (!page.data || page.data.length < PAGE_SIZE) break;
+    page = await fetchPage(wordsData.length);
     assertCurrent();
-    const from = page * PAGE_SIZE;
-    const to = from + PAGE_SIZE - 1;
-    
-    const { data: pageData, error: wordsError } = await supabase
-      .from('words')
-      .select('*')
-      .eq('user_id', userId)
-      .or('deleted.eq.false,deleted.is.null')
-      .range(from, to);
-    assertCurrent();
-
-    if (wordsError) {
-      console.error("Supabase Error fetching words:", wordsError.message);
-      throw new Error(`Failed to load words: ${wordsError.message}`);
-    }
-    
-    if (!pageData || pageData.length === 0) {
-      hasMore = false;
-    } else {
-      wordsData.push(...pageData);
-      hasMore = pageData.length === PAGE_SIZE;
-      page++;
-    }
   }
-  
+
   console.log(`[fetchUserData] Loaded ${wordsData.length} words for user`);
 
-  // 读时兜底：把已有共享图但 image_asset_id 仍为 null 的词懒回链（覆盖所有加词入口与历史数据）
-  await backfillMissingImageAssets(wordsData, assertCurrent);
+  // Resolve shared images for display without patching stored word records.
+  await resolveMissingImageUrls(wordsData, assertCurrent);
   assertCurrent();
 
-  // Map DB structure to App Interface
-  // Note: We calculate wordCount and timestamp dynamically based on the actual words fetched
-  // to ensure the UI always reflects the latest activity, regardless of stale metadata.
-  const sessions: InputSession[] = (sessionsData || []).map((s: any) => {
-    const libraryTag = s.library_tag || 'Custom';
-    
-    // For library sessions (non-Custom), count words by tags to match LibraryMode filtering
-    // For Custom sessions, count words by session_id
-    let sessionWords: any[];
-    if (libraryTag !== 'Custom') {
-      // Count all words that have this library tag
-      sessionWords = (wordsData || []).filter((w: any) => {
-        const tags = w.tags && w.tags.length > 0 ? w.tags : ['Custom'];
-        return tags.includes(libraryTag);
-      });
-    } else {
-      // Custom session: count by session_id
-      sessionWords = (wordsData || []).filter((w: any) => w.session_id === s.id);
-    }
-    
-    const lastWordTime = sessionWords.length > 0 
-      ? Math.max(...sessionWords.map(w => new Date(w.created_at).getTime()))
-      : 0;
-
-    return {
-      id: s.id,
-      timestamp: Math.max(new Date(s.created_at).getTime(), lastWordTime),
-      wordCount: sessionWords.length,
-      targetCount: s.target_count,
-      deleted: s.deleted || false,
-      libraryTag,
-      syncStatus: 'synced' as const  // ✅ 云端数据都是已同步的
-    };
-  }).filter(s => s.wordCount > 0); // Remove sessions that have no active words (Zombies)
+  const sessions = summarizeLibrarySessions(sessionResult.data || [], wordsData);
 
   const words: WordEntry[] = (wordsData || []).map((w: any) => ({
     ...mapWordLearningProgress(w),
@@ -423,7 +184,7 @@ const loadUserData = async (userId: string, { assertCurrent }: UserReadContext) 
     timestamp: new Date(w.created_at).getTime(),
     sessionId: w.session_id,
     image_path: w.image_path,
-    image_url: getImageUrl(w.image_path), // Will be updated below if asset exists
+    image_url: (w.image_asset?.status === 'ready' && w.image_asset.public_url?.replace(/%2520/g, '%20')) || getImageUrl(w.image_path),
     image_asset_id: w.image_asset_id || null,
     phonetic: w.phonetic || null,
     audio_url: w.audio_url || null,
@@ -436,29 +197,6 @@ const loadUserData = async (userId: string, { assertCurrent }: UserReadContext) 
     deleted: w.deleted || false,
     tags: w.tags || ['Custom'],
   }));
-
-  // Batch-resolve image URLs from shared image_assets
-  const assetIds = [...new Set(words.filter(w => w.image_asset_id).map(w => w.image_asset_id!))];
-  if (assetIds.length > 0) {
-    const { data: assets } = await supabase
-      .from('image_assets')
-      .select('id, public_url')
-      .in('id', assetIds)
-      .eq('status', 'ready');
-    assertCurrent();
-
-    if (assets && assets.length > 0) {
-      const assetUrlMap = new Map<string, string>(assets.map((a: { id: string; public_url: string }) => [a.id, a.public_url]));
-      for (const word of words) {
-        if (word.image_asset_id) {
-          const assetUrl = assetUrlMap.get(word.image_asset_id);
-          if (assetUrl) {
-            word.image_url = assetUrl;
-          }
-        }
-      }
-    }
-  }
 
   return { sessions, words: overlayLearningProgress(userId, words) };
 };
@@ -542,7 +280,7 @@ export const saveSessionData = async (
       () => insertManualWords(wordsPayload),
       () => insertManualWords(wordsPayload.map(stripMeaningFields)),
       'saveSessionData.insert',
-      wordsPayload.some(word => word.meaning_options.length > 1),
+      wordsPayload.some(word => requiresMeaningOptions(word.meaning_options)),
     );
 
     if (wordsError) {
@@ -552,7 +290,7 @@ export const saveSessionData = async (
     wordsData = data || [];
 
     if (wordsData?.length) {
-      triggerPronunciationBatch(wordsData.map((w: any) => ({ text: w.text, language: w.language })));
+      triggerPronunciationBatch(wordsData);
     }
   }
 
@@ -649,7 +387,7 @@ export const modifySession = async (
             () => insertManualWords(wordsPayload),
             () => insertManualWords(wordsPayload.map(stripMeaningFields)),
             'modifySession.insert',
-            wordsPayload.some(word => word.meaning_options.length > 1),
+            wordsPayload.some(word => requiresMeaningOptions(word.meaning_options)),
           );
                 
             if (insError) {
@@ -658,7 +396,7 @@ export const modifySession = async (
             }
             if (data) newWordsData.push(...data);
             if (data?.length) {
-              triggerPronunciationBatch(data.map((w: any) => ({ text: w.text, language: w.language })));
+              triggerPronunciationBatch(newWordsData);
             }
         }
     }
@@ -687,7 +425,7 @@ export const modifySession = async (
                 .eq('id', w.id)
                 .eq('user_id', userId),
               'modifySession.update',
-              (w.meaning_options?.length ?? 0) > 1,
+              requiresMeaningOptions(w.meaning_options),
             );
 
             if (upError) {
@@ -1219,7 +957,7 @@ export const updateWordMetadata = async (wordId: string, updates: {
       .update(stripMeaningFields(updates))
       .eq('id', wordId).eq('user_id', user.id).select('id'),
     'updateWordMetadata',
-    (updates.meaning_options?.length ?? 0) > 1,
+    requiresMeaningOptions(updates.meaning_options),
   );
     
   if (error || !data?.length) throw new Error(error?.message || '单词信息未保存，可能已删除或账号发生变化。');
@@ -1500,13 +1238,19 @@ export const importDictionaryWords = async (userId: string, words: string[], tag
   // This allows proper organization and library-specific deduplication
   let sessionId: string;
   
-  const { data: existingSessions } = await supabase
-    .from('sessions')
-    .select('id')
-    .eq('user_id', userId)
-    .eq('library_tag', tag)
-    .or('deleted.eq.false,deleted.is.null') // Only active sessions
-    .limit(1);
+  // Local spell checks and the session lookup are independent. Wait for
+  // both before creating a session so a missing dictionary leaves no empty row.
+  const candidates = words.map(word => word.trim()).filter(word => word.length >= 2 || /^[ai]$/i.test(word));
+  const [{ data: existingSessions, error: lookupError }, wordsToProcess] = await Promise.all([
+    supabase.from('sessions')
+      .select('id')
+      .eq('user_id', userId)
+      .eq('library_tag', tag)
+      .or('deleted.eq.false,deleted.is.null')
+      .limit(1),
+    aiService.validateImportWords([...new Set(candidates)]),
+  ]);
+  if (lookupError) throw lookupError;
 
   if (existingSessions && existingSessions.length > 0) {
      sessionId = existingSessions[0].id;
@@ -1526,31 +1270,6 @@ export const importDictionaryWords = async (userId: string, words: string[], tag
      sessionId = newSession.id;
   }
 
-  // 1.5 Validate Words (Filter single letters and check spelling)
-  console.log(`[importDictionaryWords] Validating ${words.length} words...`);
-  const validatedWords: string[] = [];
-  for (const w of words) {
-    const cleanText = w.trim();
-    if (!cleanText) continue;
-
-    // Rule 1: Single letter words (except 'a', 'i')
-    if (cleanText.length < 2 && cleanText.toLowerCase() !== 'a' && cleanText.toLowerCase() !== 'i') continue;
-
-    // Rule 2: Spell check
-    // We use the local provider first via aiService
-    // Skip LLM for bulk imports to ensure speed and prevent API throttling
-    const result = await aiService.validateSpelling(cleanText, undefined, undefined, { skipLLM: true });
-    if (result.isValid) {
-        validatedWords.push(cleanText);
-    } else if (result.suggestion) {
-        // If it's a clear typo, use the suggestion
-        validatedWords.push(result.suggestion);
-    }
-  }
-  
-  // Use validated words instead of original words
-  const wordsToProcess = validatedWords;
-
   // 2. Fetch all existing ACTIVE words for deduplication and tagging
   // IMPORTANT: Supabase has a default limit of 1000 rows, so we need to paginate
   const wordMap = new Map<string, { id: string, tags: string[] }>();
@@ -1568,11 +1287,12 @@ export const importDictionaryWords = async (userId: string, words: string[], tag
       .select('id, text, tags')
       .eq('user_id', userId)
       .or('deleted.eq.false,deleted.is.null')
+      .order('id')
       .range(from, to);
     
     if (fetchError) {
-      console.error('[importDictionaryWords] Error fetching words page:', fetchError);
-      break;
+      // Never insert from a partial deduplication snapshot.
+      throw fetchError;
     }
     
     if (!userWords || userWords.length === 0) {
@@ -1639,215 +1359,71 @@ export const importDictionaryWords = async (userId: string, words: string[], tag
           } else {
             insertedCount += chunk.length;
             console.log(`[importDictionaryWords] ✓ Inserted batch ${Math.floor(i / CHUNK_SIZE) + 1}: ${chunk.length} words (total: ${insertedCount}/${inserts.length})`);
-            triggerPronunciationBatch(chunk.map((w: any) => ({ text: w.text, language: w.language })));
+            // Bulk libraries often contain thousands of words. Pronunciation is
+            // resolved on demand by preview or test preparation, just as for
+            // existing words without audio_url. Never synthesize an entire import.
           }
       }
       console.log(`[importDictionaryWords] ✅ Completed: Inserted ${insertedCount}/${inserts.length} new words for ${tag}`);
   }
   
-  // 4. Process Updates (Batch update tags)
+  // Most overlapping words share exactly the same tags. Group those rows
+  // into one UPDATE rather than issuing hundreds of concurrent writes.
   let updatedCount = 0;
-  if (updates.length > 0) {
-      const UPDATE_BATCH_SIZE = 100;
-      for (let i = 0; i < updates.length; i += UPDATE_BATCH_SIZE) {
-          const chunk = updates.slice(i, i + UPDATE_BATCH_SIZE);
-          
-          // Update in parallel within batch
-          const results = await Promise.allSettled(
-            chunk.map(u => 
-              supabase.from('words').update({ tags: u.tags }).eq('id', u.id)
-            )
-          );
-          
-          const successful = results.filter(r => r.status === 'fulfilled').length;
-          updatedCount += successful;
-          console.log(`[importDictionaryWords] ✓ Updated batch ${Math.floor(i / UPDATE_BATCH_SIZE) + 1}: ${successful}/${chunk.length} words (total: ${updatedCount}/${updates.length})`);
-      }
-      console.log(`[importDictionaryWords] ✅ Completed: Updated tags for ${updatedCount}/${updates.length} existing words for ${tag}`);
+  const batches = libraryTagBatches(updates);
+  for (let i = 0; i < batches.length; i += 4) {
+    const results = await Promise.all(batches.slice(i, i + 4).map(({ ids, tags }) =>
+      supabase.from('words').update({ tags }).eq('user_id', userId)
+        .or('deleted.eq.false,deleted.is.null').in('id', ids).select('id')
+    ));
+    for (const { data, error } of results) {
+      if (error) console.warn('[importDictionaryWords] Tag update failed:', error.message);
+      else updatedCount += data?.length ?? 0;
+    }
   }
-  
+
   return { updated: updatedCount, inserted: insertedCount };
 };
 
-/**
- * Dictionary configuration - uses local pre-cleaned wordlist files
- * These files are stored in /public/dictionaries/wordlists/ as "gold standard"
- * Format: one word per line, lowercase, sorted, deduplicated
- */
-export const DICTIONARY_CONFIG = [
-  { name: 'Primary School (小学)', localPath: '/dictionaries/wordlists/primary.txt', tag: 'Primary', wordCount: 439 },
-  { name: 'Junior High (初中)', localPath: '/dictionaries/wordlists/junior.txt', tag: 'Junior', wordCount: 1887 },
-  { name: 'Senior High (高中)', localPath: '/dictionaries/wordlists/senior.txt', tag: 'Senior', wordCount: 3429 },
-  { name: 'CET-4 (四级)', localPath: '/dictionaries/wordlists/cet4.txt', tag: 'CET-4', wordCount: 4551 },
-  { name: 'CET-6 (六级)', localPath: '/dictionaries/wordlists/cet6.txt', tag: 'CET-6', wordCount: 2219 },
-];
-
-/**
- * Parse pre-cleaned word list (one word per line, already lowercase)
- */
-const parseCleanWordList = (text: string): string[] => {
-  return text.split('\n')
-    .map(l => l.trim())
-    .filter(l => l.length > 0);
-};
-
-/**
- * Fetch word list from local file
- */
-export const fetchLocalWordList = async (localPath: string): Promise<string[]> => {
-  try {
-    const response = await fetch(localPath);
-    if (!response.ok) {
-      throw new Error(`Failed to fetch local wordlist: ${response.status}`);
-    }
-    const text = await response.text();
-    return parseCleanWordList(text);
-  } catch (error) {
-    console.error(`[fetchLocalWordList] Error fetching ${localPath}:`, error);
-    return [];
-  }
-};
-
-/**
- * Library verification result
- */
-export interface LibraryVerificationResult {
-  tag: string;
-  name: string;
-  isComplete: boolean;
-  userWordCount: number;       // How many words user has with this tag
-  sourceWordCount: number;     // How many words in source
-  completionRate: number;      // Percentage (0-100)
-  missingWords: string[];      // Sample of missing words (max 10)
-  status: 'complete' | 'incomplete' | 'empty' | 'error';
-}
-
-/**
- * Verify library completeness by comparing with local gold standard
- * This performs a full comparison with the pre-cleaned word list
- */
+// Legacy callers without an in-memory library still get a fresh, paginated
+// cloud read. LibrarySelector already has all active words and skips this path.
 export const verifyLibraryCompleteness = async (
-  userId: string, 
-  tag: string
+  userId: string,
+  tag: string,
 ): Promise<LibraryVerificationResult> => {
   const config = DICTIONARY_CONFIG.find(d => d.tag === tag);
-  
-  if (!config) {
-    return {
-      tag,
-      name: tag,
-      isComplete: false,
-      userWordCount: 0,
-      sourceWordCount: 0,
-      completionRate: 0,
-      missingWords: [],
-      status: 'error'
-    };
-  }
-
+  if (!config) return libraryError(tag);
   try {
-    // 1. Fetch source word list from local gold standard file
-    const sourceWords = await fetchLocalWordList(config.localPath);
-    if (sourceWords.length === 0) {
-      throw new Error(`Failed to load local wordlist: ${config.localPath}`);
-    }
-    const sourceWordSet = new Set(sourceWords);
-    
-    // 2. Fetch user's words with this tag (with pagination to handle > 1000 words)
-    const userWords: any[] = [];
-    let page = 0;
-    const PAGE_SIZE = 1000;
-    let hasMore = true;
-    
-    while (hasMore) {
-      const from = page * PAGE_SIZE;
-      const to = from + PAGE_SIZE - 1;
-      
-      const { data: pageData, error } = await supabase
+    const source = await fetchLocalWordList(config.localPath);
+    if (!source.length) return libraryError(tag);
+    const texts: string[] = [];
+    const pageSize = 1000;
+    for (let from = 0; ; from += pageSize) {
+      const { data, error } = await supabase
         .from('words')
-        .select('text, tags')
+        .select('text')
         .eq('user_id', userId)
         .or('deleted.eq.false,deleted.is.null')
         .contains('tags', [tag])
-        .range(from, to);
-
-      if (error) {
-        throw error;
-      }
-      
-      if (!pageData || pageData.length === 0) {
-        hasMore = false;
-      } else {
-        userWords.push(...pageData);
-        hasMore = pageData.length === PAGE_SIZE;
-        page++;
-      }
+        .order('id')
+        .range(from, from + pageSize - 1);
+      if (error) throw error;
+      for (const row of data ?? []) texts.push(row.text);
+      if (!data || data.length < pageSize) break;
     }
-    const userWordSet = new Set(userWords.map((w: any) => w.text.toLowerCase().trim()));
-    
-    // 3. Calculate missing words
-    const missingWords: string[] = [];
-    for (const sourceWord of sourceWords) {
-      if (!userWordSet.has(sourceWord)) {
-        missingWords.push(sourceWord);
-        if (missingWords.length >= 10) break; // Only sample first 10
-      }
-    }
-
-    // 4. Calculate completion rate
-    const matchedCount = sourceWords.filter(w => userWordSet.has(w)).length;
-    const completionRate = sourceWords.length > 0 
-      ? Math.round((matchedCount / sourceWords.length) * 100) 
-      : 0;
-
-    // Library is considered "complete" if 95%+ of source words exist
-    const COMPLETENESS_THRESHOLD = 95;
-    const isComplete = completionRate >= COMPLETENESS_THRESHOLD;
-
-    console.log(`[verifyLibraryCompleteness] ${tag}: ${matchedCount}/${sourceWords.length} = ${completionRate}%`);
-
-    return {
-      tag,
-      name: config.name,
-      isComplete,
-      userWordCount: userWords.length,
-      sourceWordCount: sourceWords.length,
-      completionRate,
-      missingWords,
-      status: userWords.length === 0 ? 'empty' : (isComplete ? 'complete' : 'incomplete')
-    };
-
-  } catch (error: any) {
-    console.error(`[verifyLibraryCompleteness] Error for ${tag}:`, error);
-    return {
-      tag,
-      name: config.name,
-      isComplete: false,
-      userWordCount: 0,
-      sourceWordCount: 0,
-      completionRate: 0,
-      missingWords: [],
-      status: 'error'
-    };
+    return summarizeLibrary(config, texts, source);
+  } catch (error) {
+    console.error('[verifyLibraryCompleteness] Failed to verify', tag, error);
+    return libraryError(tag);
   }
 };
 
-/**
- * Verify all libraries at once
- */
-export const verifyAllLibraries = async (userId: string): Promise<Record<string, LibraryVerificationResult>> => {
-  const results: Record<string, LibraryVerificationResult> = {};
-  
-  // Verify all dictionaries in parallel
-  const verifications = await Promise.all(
-    DICTIONARY_CONFIG.map(config => verifyLibraryCompleteness(userId, config.tag))
-  );
-  
-  verifications.forEach(result => {
-    results[result.tag] = result;
-  });
-  
-  return results;
+export const verifyAllLibraries = async (
+  userId: string, words?: readonly WordEntry[],
+): Promise<Record<string, LibraryVerificationResult>> => {
+  if (words) return verifyLoadedLibraries(words);
+  const results = await Promise.all(DICTIONARY_CONFIG.map(config => verifyLibraryCompleteness(userId, config.tag)));
+  return Object.fromEntries(results.map(result => [result.tag, result]));
 };
 
 /**

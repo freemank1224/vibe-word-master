@@ -97,7 +97,7 @@ export class GeminiProvider implements AIService {
     }
   }
 
-  async validateSpelling(word: string, apiKey?: string, endpoint?: string): Promise<SpellingResult> {
+  async validateSpelling(word: string, apiKey?: string, endpoint?: string, options?: { signal?: AbortSignal }): Promise<SpellingResult> {
     try {
       const ai = this.getClient(apiKey, endpoint);
       const response = await ai.models.generateContent({
@@ -107,6 +107,7 @@ export class GeminiProvider implements AIService {
                    If it is misspelled, return isValid: false and provide the correct spelling in 'suggestion'.
                    If the word is not recognized at all but looks like a word, try to guess the closest match.`,
         config: {
+          abortSignal: options?.signal,
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
@@ -130,7 +131,7 @@ export class GeminiProvider implements AIService {
     }
   }
 
-  async validateCollocation(phrase: string, apiKey?: string, endpoint?: string): Promise<{ isCommon: boolean }> {
+  async validateCollocation(phrase: string, apiKey?: string, endpoint?: string, signal?: AbortSignal): Promise<{ isCommon: boolean }> {
     try {
       const ai = this.getClient(apiKey, endpoint);
       const response = await ai.models.generateContent({
@@ -147,6 +148,7 @@ export class GeminiProvider implements AIService {
                   - isCommon: true if this is a common, natural phrase
                   - isCommon: false if the words are spelled correctly but don't form a common phrase`,
         config: {
+          abortSignal: signal,
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,

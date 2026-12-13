@@ -1,5 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { importDictionaryWords, verifyAllLibraries, LibraryVerificationResult, DICTIONARY_CONFIG, fetchLocalWordList } from '../services/dataService';
+import type { WordEntry } from '../types';
+import { reconcileLibrarySelection } from '../services/libraryVerification';
 import { WORD_LEARNING_CONFIG } from '../config/wordLearningConfig';
 import { useLanguage } from '../contexts/LanguageContext';
 import { HoverTranslationText } from './HoverTranslationText';
@@ -15,13 +17,15 @@ interface LibrarySelectorProps {
     onChange: (libraries: Set<string>) => void;
     availableLibraries: string[];
     userId: string;
-    onImportComplete: () => void;
+    words?: readonly WordEntry[];
+    onImportComplete?: () => Promise<WordEntry[] | void> | void;
 }
 
 export const LibrarySelector: React.FC<LibrarySelectorProps> = ({ 
     selectedLibraries, 
     onChange,
     availableLibraries,
+    words,
     userId,
     onImportComplete
 }) => {
@@ -30,30 +34,32 @@ export const LibrarySelector: React.FC<LibrarySelectorProps> = ({
     const dropdownRef = useRef<HTMLDivElement>(null);
     const [downloadStatus, setDownloadStatus] = useState<Record<string, 'idle' | 'loading' | 'success' | 'error'>>({});
     
-    // Track verified library status (full verification results)
-    const [verifiedLibraries, setVerifiedLibraries] = useState<Record<string, LibraryVerificationResult>>({});
-    const [isVerifying, setIsVerifying] = useState(false);
-
-    // Verify library completeness on mount and when availableLibraries changes
+    // Use the complete visible library, never the filtered search results.
+    // Only check when the menu or a selected built-in library needs it.
+    const snapshot = words ?? availableLibraries;
+    const [verification, setVerification] = useState<{
+        userId: string;
+        snapshot: typeof snapshot;
+        results: Record<string, LibraryVerificationResult>;
+    }>();
+    const shouldVerify = isOpen || DICTIONARIES.some(dict => selectedLibraries.has(dict.tag));
+    const current = verification && verification.userId === userId && verification.snapshot === snapshot ? verification.results : null;
+    const verifiedLibraries = current ?? {};
+    const isVerifying = !!userId && shouldVerify && !current;
+    const latest = useRef<{ userId: string; selectedLibraries: Set<string> } | null>(null);
     useEffect(() => {
-        const verifyLibraries = async () => {
-            if (!userId) return;
-            
-            setIsVerifying(true);
-            try {
-                // Use full verification that compares with GitHub source
-                const results = await verifyAllLibraries(userId);
-                setVerifiedLibraries(results);
-                console.log('[LibrarySelector] Verified library completeness:', results);
-            } catch (e) {
-                console.error('[LibrarySelector] Failed to verify libraries:', e);
-            } finally {
-                setIsVerifying(false);
-            }
-        };
-        
-        verifyLibraries();
-    }, [userId, availableLibraries]);
+        latest.current = { userId, selectedLibraries };
+        return () => { latest.current = null; };
+    }, [userId, selectedLibraries]);
+
+    useEffect(() => {
+        if (!userId || !shouldVerify || current) return;
+        let active = true;
+        void verifyAllLibraries(userId, words).then(results => {
+            if (active) setVerification({ userId, snapshot, results });
+        });
+        return () => { active = false; };
+    }, [userId, snapshot, words, shouldVerify, current]);
 
     // Close on click outside
     useEffect(() => {
@@ -73,41 +79,11 @@ export const LibrarySelector: React.FC<LibrarySelectorProps> = ({
         return result.completionRate >= COMPLETENESS_THRESHOLD;
     };
 
-    // Auto-cleanup: Remove selected libraries that are no longer complete
     useEffect(() => {
-        if (isVerifying) return; // Wait for verification to complete
-        if (Object.keys(verifiedLibraries).length === 0) return; // No verification done yet
-        
-        const needsCleanup = Array.from(selectedLibraries).some((lib: string) => {
-            if (lib === 'All' || lib === 'Custom') return false;
-            // Check if this is a dictionary that is no longer complete
-            const isDictionary = DICTIONARIES.some(d => d.tag === lib);
-            if (isDictionary && !isLibraryComplete(lib)) {
-                return true;
-            }
-            return false;
-        });
-        
-        if (needsCleanup) {
-            const cleanedSet = new Set<string>();
-            selectedLibraries.forEach((lib: string) => {
-                if (lib === 'All' || lib === 'Custom') {
-                    cleanedSet.add(lib);
-                } else if (isLibraryComplete(lib)) {
-                    cleanedSet.add(lib);
-                }
-            });
-            
-            // Fallback to Custom if nothing left
-            if (cleanedSet.size === 0) {
-                cleanedSet.add('Custom');
-            }
-            
-            console.log('[LibrarySelector] Cleaned up incomplete library selections:', 
-                Array.from(selectedLibraries), '->', Array.from(cleanedSet));
-            onChange(cleanedSet);
-        }
-    }, [verifiedLibraries, isVerifying, selectedLibraries, onChange]);
+        if (!current) return;
+        const next = reconcileLibrarySelection(selectedLibraries, current, COMPLETENESS_THRESHOLD);
+        if (next !== selectedLibraries) onChange(next);
+    }, [current, selectedLibraries, onChange]);
 
     const toggleLibrary = (lib: string) => {
         const newSet = new Set(selectedLibraries);
@@ -140,7 +116,7 @@ export const LibrarySelector: React.FC<LibrarySelectorProps> = ({
 
     const handleImport = async (e: React.MouseEvent, dict: typeof DICTIONARIES[0]) => {
         e.stopPropagation(); // Prevent toggling the dropdown item click
-        if (downloadStatus[dict.tag] === 'loading') return;
+        if (!userId || isVerifying || downloadStatus[dict.tag] === 'loading') return;
 
         setDownloadStatus(prev => ({ ...prev, [dict.tag]: 'loading' }));
         try {
@@ -151,21 +127,20 @@ export const LibrarySelector: React.FC<LibrarySelectorProps> = ({
                 throw new Error(`Failed to load wordlist from ${dict.localPath}`);
             }
 
-            console.log(`[LibrarySelector] Loaded ${wordList.length} words from ${dict.localPath} for ${dict.tag}`);
-
+            if (latest.current?.userId !== userId) return;
             await importDictionaryWords(userId, wordList, dict.tag);
-            
-            setDownloadStatus(prev => ({ ...prev, [dict.tag]: 'success' }));
-            
-            // Re-verify all libraries after import (full verification with source comparison)
-            const results = await verifyAllLibraries(userId);
-            setVerifiedLibraries(results);
-            
-            onImportComplete();
-            
-            // Automatically select the new library
-            toggleLibrary(dict.tag);
+            const refreshed = await onImportComplete?.();
+            if (latest.current?.userId !== userId) return;
+            if (words && !refreshed) throw new Error('Unable to refresh the imported library');
 
+            // Reuse the required application refresh, including partial writes.
+            const results = await verifyAllLibraries(userId, refreshed || undefined);
+            if (latest.current?.userId !== userId) return;
+            if (!words) setVerification({ userId, snapshot, results });
+            const selected = latest.current.selectedLibraries;
+            const next = reconcileLibrarySelection(selected, results, COMPLETENESS_THRESHOLD, dict.tag);
+            if (next !== selected) onChange(next);
+            setDownloadStatus(prev => ({ ...prev, [dict.tag]: 'success' }));
         } catch (e) {
             console.error(e);
             setDownloadStatus(prev => ({ ...prev, [dict.tag]: 'error' }));
@@ -176,7 +151,7 @@ export const LibrarySelector: React.FC<LibrarySelectorProps> = ({
     
     // Filter installed dictionaries (those with >= COMPLETENESS_THRESHOLD)
     const installedDictionaries = DICTIONARIES.filter(d => isLibraryComplete(d.tag));
-    const installedDictTags = new Set(installedDictionaries.map(d => d.tag));
+    const verificationFailed = DICTIONARIES.some(d => verifiedLibraries[d.tag]?.status === 'error');
     
     // Incomplete dictionaries - have some words but not complete
     const incompleteDictionaries = DICTIONARIES.filter(d => {
@@ -187,7 +162,7 @@ export const LibrarySelector: React.FC<LibrarySelectorProps> = ({
     // Uninstalled dictionaries - no words at all
     const uninstalledDictionaries = DICTIONARIES.filter(d => {
         const result = verifiedLibraries[d.tag];
-        return !result || result.status === 'empty' || result.completionRate === 0;
+        return result && result.status !== 'error' && result.completionRate === 0;
     });
     
     // Custom is always available if there are custom words
@@ -226,7 +201,7 @@ export const LibrarySelector: React.FC<LibrarySelectorProps> = ({
                     className="w-full bg-dark-charcoal border border-mid-charcoal hover:border-electric-blue rounded-lg px-4 py-3 text-white text-left flex justify-between items-center transition-colors"
                 >
                     <span className="truncate pr-2 font-mono">
-                        {isAll ? <HoverTranslationText text="All Libraries" translation="全部词库" /> : Array.from(selectedLibraries).filter((lib: string) => lib === 'Custom' || isLibraryComplete(lib)).map(getDisplayName).join(', ') || getDisplayName('Custom')}
+                        {isAll ? <HoverTranslationText text="All Libraries" translation="全部词库" /> : Array.from(selectedLibraries).filter((lib: string) => lib === 'Custom' || !current || current[lib]?.status === 'error' || isLibraryComplete(lib)).map(getDisplayName).join(', ') || getDisplayName('Custom')}
                     </span>
                     <span className="material-symbols-outlined text-mid-grey">
                         {isOpen ? 'expand_less' : 'expand_more'}
@@ -250,6 +225,12 @@ export const LibrarySelector: React.FC<LibrarySelectorProps> = ({
                             </label>
                             
                             <div className="h-px bg-mid-charcoal my-1 opacity-50"></div>
+
+                            {verificationFailed && (
+                                <button type="button" className="p-2 text-yellow-400" onClick={() => setVerification(undefined)}>
+                                    {isZh ? '部分词库校验失败，点击重试' : 'Some library checks failed. Retry'}
+                                </button>
+                            )}
 
                             {/* Installed Libraries - Use verified installedSet */}
                             {Array.from(installedSet).filter(l => l !== 'All').map(lib => {

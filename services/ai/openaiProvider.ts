@@ -33,9 +33,10 @@ export class OpenAIProvider implements AIService {
   }
 
   // Helper for OpenAI API calls
-  private async fetchOpenAI(path: string, body: any, apiKey?: string, endpoint?: string) {
+  private async fetchOpenAI(path: string, body: any, apiKey?: string, endpoint?: string, signal?: AbortSignal) {
     const baseUrl = (endpoint || this.defaultEndpoint).replace(/\/$/, "");
     const response = await fetch(`${baseUrl}/${path}`, {
+      signal,
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -253,7 +254,7 @@ export class OpenAIProvider implements AIService {
     }
   }
 
-  async validateSpelling(word: string, apiKey?: string, endpoint?: string): Promise<SpellingResult> {
+  async validateSpelling(word: string, apiKey?: string, endpoint?: string, options?: { signal?: AbortSignal }): Promise<SpellingResult> {
     try {
       const data = await this.fetchOpenAI("chat/completions", {
         model: this.spellingModel,
@@ -268,7 +269,7 @@ export class OpenAIProvider implements AIService {
           }
         ],
         response_format: { type: "json_object" }
-      }, apiKey, endpoint);
+      }, apiKey, endpoint, options?.signal);
 
       const result = JSON.parse(data.choices[0].message.content);
       return {
@@ -281,7 +282,7 @@ export class OpenAIProvider implements AIService {
     }
   }
 
-  async validateCollocation(phrase: string, apiKey?: string, endpoint?: string): Promise<{ isCommon: boolean }> {
+  async validateCollocation(phrase: string, apiKey?: string, endpoint?: string, signal?: AbortSignal): Promise<{ isCommon: boolean }> {
     try {
       const data = await this.fetchOpenAI("chat/completions", {
         model: "gpt-4o-mini",
@@ -304,7 +305,7 @@ Return true if this is a common, natural phrase. Return false if the words are s
           }
         ],
         response_format: { type: "json_object" }
-      }, apiKey, endpoint);
+      }, apiKey, endpoint, signal);
 
       const result = JSON.parse(data.choices[0].message.content);
       return { isCommon: result.isCommon ?? true };

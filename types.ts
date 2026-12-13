@@ -1,10 +1,12 @@
 import type { ReviewState } from './services/reviewScheduler';
+import type { WordFamilyRef } from './services/wordFamilyTypes.ts';
 export interface WordMeaningOption {
   key: string;
   meaningZh: string;
   partOfSpeech?: string | null;
   definitionEn?: string | null;
   sourceProvider?: string | null;
+  wordFamily?: WordFamilyRef;
 }
 
 export interface WordEntry {
@@ -86,6 +88,7 @@ export interface PuzzleGameConfig {
 
 export interface ClassicTestConfig {
   kind?: 'CLASSIC';
+  family?: WordFamilyRef;
   sessionIds?: string[];
   wordIds?: string[];
 }

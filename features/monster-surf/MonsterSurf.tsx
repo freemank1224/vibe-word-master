@@ -13,7 +13,7 @@ import { SurfLaunchOptions, type SurfLaunchProgress } from './SurfLaunchOptions'
 import { modeFromSlider } from './runMode';
 import { SURF_WORDS } from './words';
 import { getRecordedPronunciationUrls, rememberRecordedPronunciation } from '../../services/pronunciationService';
-import { isLocalTtsPreferred, synthesizeLocalTts } from '../../services/localTtsService';
+import { isLocalTtsPreferred, synthesizeLocalWav } from '../../services/localTtsService';
 import { getDailySurfMonster, millisecondsUntilNextSurfDay, refreshDailySurfMonster } from './dailyMonster';
 import { useSurfSession } from './useSurfSession';
 import { estimateMonsterSurfReward } from '../../services/monsterSurfService';
@@ -192,23 +192,11 @@ export default function MonsterSurf() {
   }, []);
 
   useEffect(() => {
-    // Recorded assets first; the tiny-voca synthesized Blob URL is the final
-    // candidate so listening still works when MiniMax/the edge function is
-    // unavailable. With the "prefer local TTS" toggle on, it goes first.
-    const resolveSurfSources = async (word: string, audioUrl?: string | null): Promise<readonly string[]> => {
-      const candidates = getRecordedPronunciationUrls(word, audioUrl, 'en');
-      try {
-        const local = await synthesizeLocalTts(word, 'en');
-        if (!local) return candidates;
-        return isLocalTtsPreferred() ? [local, ...candidates] : [...candidates, local];
-      } catch {
-        return candidates;
-      }
-    };
     const buffer = new SurfRecordingBuffer({
-      resolveSources: resolveSurfSources,
-      // Session-local blob URLs must not enter the persistent localStorage cache.
-      onSourceReady: (word, url) => { if (!url.startsWith('blob:')) rememberRecordedPronunciation(word, url); },
+      resolveSources: getRecordedPronunciationUrls,
+      synthesize: synthesizeLocalWav,
+      preferLocal: isLocalTtsPreferred,
+      onSourceReady: rememberRecordedPronunciation,
     });
     recordings.current = buffer;
     const player = new SurfAudio({ resolvePreparedSource: (word, url) => buffer.ensure(word, url) }); audio.current = player;

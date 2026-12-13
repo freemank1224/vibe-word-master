@@ -2,7 +2,7 @@ import { useLocalMonsterDay } from '../hooks/useLocalMonsterDay';
 import { playInteractionSound } from '../utils/companionSound';
 import { DailyCompanion } from './DailyCompanion';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { preloadWordAudio, playWordPronunciation, stopCurrentAudio } from '../services/pronunciationService';
+import { preloadWordAudio, playWordPronunciation, stopCurrentAudio, clearAudioCache } from '../services/pronunciationService';
 import { playPuzzleFeedback, stopPuzzleFeedbackAudio, unlockPuzzleFeedbackAudio, type PuzzleFeedbackKind } from '../utils/puzzleFeedback';
 import './PuzzleGameMode.css';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -201,7 +201,7 @@ const PuzzleGameMode: React.FC<PuzzleGameModeProps> = ({ allWords, sessions, onC
     focusInput();
     const card = cardsRef.current.find((item) => item.word.id === activeCardId);
     let cancelled = false;
-    if (card) void playWordPronunciation(card.word.text, card.word.language || 'en').then((playback) => {
+    if (card) void playWordPronunciation(card.word.text, card.word.language || 'en', undefined, card.word.audio_url).then((playback) => {
       if (!cancelled && !playback.success) setFeedback(puzzleText('Audio could not play. Select Replay to try again.', '声音未能播放，请点击“重播”重试。'));
     }).catch(() => { if (!cancelled) setFeedback(puzzleText('Audio could not play. Select Replay to try again.', '声音未能播放，请点击“重播”重试。')); });
     return () => { cancelled = true; };
@@ -236,7 +236,7 @@ const PuzzleGameMode: React.FC<PuzzleGameModeProps> = ({ allWords, sessions, onC
     return () => {
       mountedRef.current = false; generationRef.current++;
       if (impactTimerRef.current) clearTimeout(impactTimerRef.current);
-      void stopCurrentAudio(); stopPuzzleFeedbackAudio();
+      clearAudioCache(); stopPuzzleFeedbackAudio();
     };
   }, []);
 

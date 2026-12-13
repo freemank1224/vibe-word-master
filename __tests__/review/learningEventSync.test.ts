@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { persistLearningAttempt, readLearningJournal, overlayLearningProgress } from '../../services/learningRecordStore.ts';
+import { persistLearningAttempt, readLearningJournal, overlayLearningProgress, recordLearningRound } from '../../services/learningRecordStore.ts';
 import { syncLearningEvents } from '../../services/learningEventSync.ts';
 import type { LearningSyncTransport } from '../../services/learningEventSync.ts';
 import { emptyLearningPatch, normalizeLearningEvent, projectLearningEvents, sameLearningEvent } from '../../services/learningReplay.ts';
@@ -46,6 +46,22 @@ function server() {
   };
   return { transport, state, setUser: (id: string) => { user = id; }, appendCalls: () => appendCalls };
 }
+
+test('answers and rounds read the journal once and return the same progress as a reload', () => {
+  const storage = memory();
+  let reads = 0;
+  const counted = { ...storage, getItem: (key: string) => { reads++; return storage.getItem(key); } };
+  const first = attempt(counted, 'one');
+  assert.equal(reads, 1);
+  assert.deepEqual([first], overlayLearningProgress('u', [word()], storage));
+  const round = () => recordLearningRound('u', 'round', now + 1000,
+    [{ wordId: 'a', status: 'correct', hintUsed: false, hadMistake: false }], [first], counted);
+  const updated = round();
+  assert.equal(reads, 2);
+  assert.deepEqual(updated, overlayLearningProgress('u', [word()], storage));
+  assert.deepEqual(round(), updated);
+  assert.equal(reads, 3);
+});
 
 test('all offline answers survive reload and are replayed once, not just the final snapshot', async () => {
   const storage = memory();

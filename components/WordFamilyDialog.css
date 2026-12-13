@@ -1,0 +1,70 @@
+.family-dialog {
+  --family-line: #3a3a56;
+  --family-cyan: #5be8f6;
+  --family-green: #58eea4;
+  color-scheme: dark;
+  position: fixed;
+  margin: auto;
+  inset: 0;
+  width: min(43rem, 90vw);
+  max-height: 92dvh;
+  color: #f3f4ff;
+  background: #19192e;
+  padding: 0;
+  border-radius: 24px;
+  border: 1px solid #545471;
+  box-shadow: 0 24px 92px #030416b3;
+}
+.family-dialog[open] { display: flex; flex-direction: column; }
+.family-dialog::backdrop { background: #09091acc; backdrop-filter: blur(6px); }
+.family-dialog :is(button,select,input):focus-visible { outline: 2px solid var(--family-cyan); outline-offset: 3px; }
+.family-dialog .family-head, .family-dialog .family-actions { background: #22223b; padding: 18px 26px; flex: none; }
+.family-head, .family-actions > div, .family-select { display: flex; align-items: center; gap: 12px; }
+.family-head { justify-content: space-between; border-bottom: 1px solid var(--family-line); }
+.family-dialog .family-kicker { font-size: 14px; font-weight: 700; color: var(--family-cyan); }
+.family-head h2 { display: flex; align-items: baseline; gap: 18px; }
+.family-head h2 > span { font-size: 38px; line-height: 1.18; overflow-wrap: anywhere; }
+.family-head small, .family-actions p, .family-select { color: #b9b9d2; font-size: 13px; font-weight: 400; }
+.family-close, .family-play { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; }
+.family-close { background: #ffffff0d; font-size: 26px; line-height: 1; align-self: flex-start; }
+.family-close:hover, .family-play:hover, .family-play[data-active=true] { color: var(--family-cyan); background: #5be8f61a; }
+.family-play { color: #b9b9d2; }
+.family-play span { font-size: 20px; }
+.family-select { padding: 12px 26px; background: #202037; }
+.family-select .material-symbols-outlined { margin-left: -46px; width: 34px; pointer-events: none; }
+.family-select select { flex: 1; padding: 7px 38px 7px 12px; appearance: none; cursor: pointer; border-radius: 8px; background: #141429; color: #ffda88; border: 1px solid #545471; }
+.family-list { overflow: auto; overscroll-behavior: contain; padding-block: 6px; }
+.family-row { display: flex; gap: 8px; align-items: center; padding-inline: 26px; }
+.family-row label {
+  display: grid;
+  flex: 1; min-width: 0;
+  align-items: center;
+  grid-template-columns: 20px minmax(0, 4fr) minmax(0, 5fr) 90px;
+  gap: 14px;
+  padding-block: 12px;
+  cursor: pointer;
+}
+.family-row + .family-row { border-top: 1px solid #ffffff10; }
+.family-row[data-current=true] { box-shadow: inset 4px 0 var(--family-cyan); background: #5be8f610; }
+.family-row:has(input:disabled) label { cursor: default; }
+.family-row:not(:has(input:disabled)):hover { background: #5be8f615; }
+.family-row input { width: 17px; height: 17px; accent-color: var(--family-cyan); cursor: inherit; }
+.family-row input:disabled { opacity: .28; }
+.family-spelling, .family-grammar { display: grid; gap: 3px; min-width: 0; }
+.family-spelling strong { font-size: 24px; line-height: 1.15; overflow-wrap: anywhere; }
+.family-spelling small { color: var(--family-cyan); font-size: 11px; }
+.family-grammar strong { font-size: 14px; font-weight: 600; }
+.family-grammar span { color: #b9b9d2; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.family-status { text-align: right; color: var(--family-green); font-size: 12px; }
+.family-actions { border-top: 1px solid var(--family-line); }
+.family-actions > div { margin-top: 13px; justify-content: flex-end; }
+.family-actions button { min-height: 41px; padding-inline: 18px; border-radius: 10px; border: 1px solid #545471; font-size: 14px; font-weight: 600; }
+.family-actions button:first-child { margin-right: auto; color: #c4c4dc; border-color: transparent; }
+.family-actions button:hover { background: #ffffff0b; }
+.family-actions button.family-start { border-color: transparent; background: var(--family-cyan); color: #151528; }
+.family-actions button.family-start:hover { background: #a0f4ff; }
+.family-actions button:disabled { opacity: .4; cursor: default; }
+@media (max-height: 800px) {
+  .family-row label { padding-block: 9px; }
+  .family-dialog .family-head, .family-dialog .family-actions { padding-block: 14px; }
+}

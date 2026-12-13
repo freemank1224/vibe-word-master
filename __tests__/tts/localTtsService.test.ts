@@ -89,7 +89,26 @@ test('synthesizeLocalTts returns a session-only blob URL', async () => {
   assert.ok(url);
   assert.match(url!, /^blob:/);
   const again = await synthesizeLocalTts('ocean');
-  assert.match(again!, /^blob:/);
+  assert.equal(again, url, 'session playback reuses the warmed URL');
+});
+
+test('concurrent requests share synthesis and eviction releases the object URL', async t => {
+  __resetLocalTtsForTests();
+  const synthesize = t.mock.fn(() => new Float32Array(1));
+  const revoke = t.mock.method(URL, 'revokeObjectURL', () => {});
+  __setRuntimeLoaderForTests(async () => ({
+    phonemize: () => ({ ids: [1], stress: [1] }), synthesize,
+    toWav: () => new ArrayBuffer(4), sampleRate: 24000,
+  }));
+  try {
+    const urls = await Promise.all(['house', 'House', 'HOUSE'].map(word => synthesizeLocalTts(word)));
+    assert.equal(new Set(urls).size, 1);
+    assert.equal(synthesize.mock.callCount(), 1);
+    for (let i = 0; i < 300; i++) await synthesizeLocalWav(`word${i}`);
+    assert.deepEqual(revoke.mock.calls.map(call => call.arguments[0]), [urls[0]]);
+  } finally {
+    __setRuntimeLoaderForTests(async () => runtime);
+  }
 });
 
 test('runtime load failure keeps words retryable', async () => {

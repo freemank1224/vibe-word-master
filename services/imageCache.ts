@@ -1,4 +1,4 @@
-import { WordEntry } from '../types';
+import type { WordEntry } from '../types.ts';
 
 const CACHE_NAME = 'vibe-word-image-cache-v1';
 const META_KEY = 'vibe_word_image_cache_meta_v1';
@@ -9,7 +9,11 @@ type CacheMeta = Record<string, {
 }>;
 
 const canUseBrowserCache = (): boolean => {
-  return typeof window !== 'undefined' && typeof caches !== 'undefined' && typeof localStorage !== 'undefined';
+  try {
+    return typeof window !== 'undefined' && typeof caches !== 'undefined' && typeof localStorage !== 'undefined';
+  } catch {
+    return false;
+  }
 };
 
 const normalizeCacheKey = (text: string, language: string = 'en'): string => {
@@ -17,17 +21,22 @@ const normalizeCacheKey = (text: string, language: string = 'en'): string => {
 };
 
 const getRequestUrl = (cacheKey: string): string => {
-  return `/__vibe_word_image_cache__/${encodeURIComponent(cacheKey)}`;
+  return new URL(`/__vibe_word_image_cache__/${encodeURIComponent(cacheKey)}`, window.location.href).href;
 };
 
+// The library reads many images in one turn. Parse a metadata snapshot once,
+// but still observe writes/clears by another tab on the next read.
+let lastMeta: { raw: string; value: CacheMeta } | undefined;
 const readMeta = (): CacheMeta => {
   if (!canUseBrowserCache()) return {};
   try {
     const raw = localStorage.getItem(META_KEY);
-    if (!raw) return {};
+    if (!raw) { lastMeta = undefined; return {}; }
+    if (lastMeta?.raw === raw) return lastMeta.value;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return {};
-    return parsed as CacheMeta;
+    lastMeta = { raw, value: parsed };
+    return lastMeta.value;
   } catch {
     return {};
   }
@@ -36,7 +45,9 @@ const readMeta = (): CacheMeta => {
 const writeMeta = (meta: CacheMeta): void => {
   if (!canUseBrowserCache()) return;
   try {
-    localStorage.setItem(META_KEY, JSON.stringify(meta));
+    const raw = JSON.stringify(meta);
+    localStorage.setItem(META_KEY, raw);
+    lastMeta = { raw, value: meta };
   } catch {
   }
 };
@@ -83,7 +94,7 @@ export const cacheGeneratedImageForWord = async (
     const cache = await caches.open(CACHE_NAME);
     await cache.put(request, response);
 
-    const meta = readMeta();
+    const meta = { ...readMeta() };
     meta[word.id] = {
       cacheKey,
       updatedAt: Date.now(),
@@ -97,22 +108,28 @@ export const cacheGeneratedImageForWord = async (
   }
 };
 
-export const getCachedImageDataUrl = async (wordId: string): Promise<string | null> => {
-  if (!canUseBrowserCache() || !wordId) return null;
+let opening: Promise<Cache> | undefined;
+const pending = new Map<string, Promise<string | null>>();
 
+async function loadCachedDataUrl(cacheKey: string): Promise<string | null> {
   try {
-    const meta = readMeta();
-    const item = meta[wordId];
-    if (!item?.cacheKey) return null;
-
-    const cache = await caches.open(CACHE_NAME);
-    const matched = await cache.match(new Request(getRequestUrl(item.cacheKey)));
-    if (!matched) return null;
-
-    const blob = await matched.blob();
-    return await blobToDataUrl(blob);
+    const cache = await (opening ??= caches.open(CACHE_NAME).finally(() => { opening = undefined; }));
+    const matched = await cache.match(getRequestUrl(cacheKey));
+    return matched ? await blobToDataUrl(await matched.blob()) : null;
   } catch (error) {
     console.warn('[image-cache] Failed to read cached image:', error);
     return null;
   }
+}
+
+export const getCachedImageDataUrl = (wordId: string): Promise<string | null> => {
+  const item = wordId && readMeta()[wordId];
+  if (!item || !item.cacheKey) return Promise.resolve(null);
+
+  const key = JSON.stringify([item.cacheKey, item.updatedAt]);
+  const existing = pending.get(key);
+  if (existing) return existing;
+  const result = loadCachedDataUrl(item.cacheKey).finally(() => pending.delete(key));
+  pending.set(key, result);
+  return result;
 };

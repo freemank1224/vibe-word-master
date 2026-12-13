@@ -25,6 +25,7 @@ serve(async (req) => {
     });
   }
 
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   try {
     const body = await req.json().catch(() => ({}));
     const word = normalizeWord(String(body?.word || ''));
@@ -44,7 +45,7 @@ serve(async (req) => {
     }
 
     const controller = new AbortController();
-    const timeoutHandle = setTimeout(() => controller.abort(), guanchaTimeoutMs);
+    timeoutHandle = setTimeout(() => controller.abort(), guanchaTimeoutMs);
 
     const response = await fetch(`${guanchaEndpoint}/chat/completions`, {
       method: 'POST',
@@ -68,9 +69,7 @@ serve(async (req) => {
         temperature: 0,
         max_tokens: 80,
       }),
-      signal: controller.signal,
-    }).finally(() => {
-      clearTimeout(timeoutHandle);
+      signal: AbortSignal.any([req.signal, controller.signal]),
     });
 
     if (!response.ok) {
@@ -100,7 +99,7 @@ serve(async (req) => {
     return new Response(JSON.stringify({
       isValid: typeof parsed?.isValid === 'boolean' ? parsed.isValid : true,
       suggestion: typeof parsed?.suggestion === 'string' ? parsed.suggestion : null,
-      serviceError: false,
+      serviceError: typeof parsed?.isValid !== 'boolean',
     }), {
       status: 200,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -114,5 +113,8 @@ serve(async (req) => {
       status: 200,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
+  } finally {
+    // Keep the deadline active while consuming slow JSON or error bodies.
+    if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
   }
 });

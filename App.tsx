@@ -1,7 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { supabase, isSupabaseConfigured } from './lib/supabaseClient';
+import { familyPart, familyTitle, forFamilyTest, formKey, groupSavedFamilies, lookupFamilies, rolesOf, savedFamily, type FamilyPlan, type FamilyIndex } from './services/wordFamilyStudy';
+import type { WordFamily, WordFamilyRef } from './services/wordFamilyTypes';
+import { carouselWindow } from './utils/carouselWindow';
 import { createLazyFeature } from './components/LazyFeature';
-import { fetchUserData, fetchUserLearningProgress, invalidateUserDataReads, fetchUserStats, saveSessionData, modifySession, updateWordStatus, getImageUrl, updateWordStatusV2, deleteSessions, deleteWordsByIds, fetchUserAchievements, saveUserAchievement, DeleteProgress, recordPuzzleGameRound, updateWordMetadata, healDoubleEncodedImageUrls } from './services/dataService';
+import { fetchUserData, fetchUserLearningProgress, invalidateUserDataReads, fetchUserStats, saveSessionData, modifySession, updateWordStatus, updateWordStatusV2, deleteSessions, deleteWordsByIds, fetchUserAchievements, saveUserAchievement, DeleteProgress, recordPuzzleGameRound } from './services/dataService';
 import { resolveStatsUpdate, compareVersions, mergeStats } from './utils/versionMerge';
 import { processPendingSyncs, getPendingSyncCount, enqueuePendingSync, hasUnattributedLegacySyncs } from './services/offlineSyncQueue';
 import {
@@ -31,12 +34,10 @@ import { manualMeaningDrafts, resolveManualMeanings, type ManualMeaningDraft } f
 import { adaptiveWordSelector } from './services/adaptiveWordSelector';
 import { persistLearningAttempt, recordLearningRound, overlayLearningProgress, type LearningResult } from './services/learningRecordStore';
 import { syncPendingLearningProgress } from './services/learningProgressSync';
-import { posOf } from './utils/wordPartOfSpeech';
 import { LeaderboardPanel } from './components/LeaderboardPanel';
 import { aiService } from './services/ai';
-import { compressToWebP } from './utils/imageUtils';
 import { getImageGenerationQueueSnapshot, requestQueuedWordImage } from './services/imageGenerationQueue';
-import { imageGenerationNotice, isImageQuotaExhausted } from './services/imageGenerationFeedback';
+import { imageGenerationNotice } from './services/imageGenerationFeedback';
 import { fetchSavedDictionaryData, playWordAudio as playWordAudioService, type DictionaryData } from './services/dictionaryService';
 import { DEFINITION_BACKFILL_INTERVAL_MS, DEFINITION_BACKFILL_RETRY_MS, isSupabaseRateLimited, withDefinitionBackfillPermit } from './services/definitionBackfillPacing';
 import { dictionaryBackfillFilters, missingDictionaryFields, needsDictionaryEnrichment } from './services/testPreparation';
@@ -55,7 +56,6 @@ import {
   getCoinBalance,
   type DailyLoginReward,
 } from './services/coinService';
-// import { generateImagesForMissingWords } from './services/imageGenerationTask';
 import { LandingPage } from './components/LandingPage';
 import { HoverTranslationText } from './components/HoverTranslationText';
 import { SessionSaveNotice, type SessionSaveOutcome } from './components/SessionSaveNotice';
@@ -73,6 +73,7 @@ import { wordMeaningForLanguage } from './utils/wordMeaningLocale';
 import { normalizeChineseMeaning } from './utils/chineseMeaning';
 import GlobalChampionBanner from './components/GlobalChampionBanner';
 
+const WordFamilyDialog = createLazyFeature(() => import('./components/WordFamilyDialog'), '词形对照', true);
 const Auth = createLazyFeature(() => import('./components/Auth'), '登录');
 const PasswordReset = createLazyFeature(() => import('./components/PasswordReset'), '密码重置');
 const PasswordForgotRequest = createLazyFeature(() => import('./components/PasswordForgotRequest'), '找回密码');
@@ -150,18 +151,19 @@ type EditableWord = {
   tempId: string;
   id?: string;
   text: string;
+  audioUrl?: string;
   imageBase64?: string;
   hasImage?: boolean;
   imageUrl?: string;
-  imageGenerating?: boolean;
-  imageRequestId?: string;
-  imageQuotaExhausted?: boolean;
+  imageTask?: ReturnType<typeof requestQueuedWordImage>;
   definition_cn?: string;
   definition_en?: string;
   meaning_options?: WordMeaningOption[];
   selected_meaning_key?: string;
   language?: string;
 };
+
+type SavedImageWord = Pick<WordEntry, 'id' | 'text' | 'language' | 'image_url' | 'image_path' | 'image_asset_id'>;
 
 type ResolvedDictionaryDetails = {
   definition_cn?: string;
@@ -174,20 +176,16 @@ type InputValidationStage =
   | 'IDLE'
   | 'VALIDATING_SPELLING'
   | 'VALIDATING_PHRASE'
-  | 'CHECKING_COLLOCATION'
-  | 'GENERATING_CHINESE_MEANING'
-  | 'GENERATING_PRONUNCIATION'
-  | 'FINALIZING';
+  | 'CHECKING_COLLOCATION';
 
 const createEditableWord = (word: Omit<EditableWord, 'tempId'> & { tempId?: string }): EditableWord => ({
   tempId: word.tempId || word.id || globalThis.crypto?.randomUUID?.() || `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
   id: word.id,
   text: word.text,
+  audioUrl: word.audioUrl,
   imageBase64: word.imageBase64,
   hasImage: word.hasImage,
   imageUrl: word.imageUrl,
-  imageGenerating: word.imageGenerating,
-  imageRequestId: word.imageRequestId,
   definition_cn: word.definition_cn,
   definition_en: word.definition_en,
   meaning_options: word.meaning_options,
@@ -213,15 +211,15 @@ const activatePanelFromKeyboard = (event: React.KeyboardEvent<HTMLElement>) => {
   event.currentTarget.click();
 };
 
-const App: React.FC = () => {
+const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLanding = false, entryHash }) => {
   const t = useT();
   const { isZh, language, toggleLanguage, setPreviewLanguage } = useLanguage();
   const localeRef = useRef(isZh);
   localeRef.current = isZh;
   const copy = useCallback((en: string, zh: string) => localeRef.current ? zh : en, []);
-  useEffect(() => { document.title = isZh ? '单词萌兽' : 'Vocab Monster'; }, [isZh]);
   const [session, setSession] = useState<any>(null);
-  const [showLanding, setShowLanding] = useState(true);
+  const [showLanding, setShowLanding] = useState(!skipLanding);
+  const [awaitingSession, setAwaitingSession] = useState(!skipLanding);
   const [mode, setMode] = useState<AppMode>('DASHBOARD');
   const planet = usePlanetSession(accountPlanetProfile(session?.user?.id));
   const [, setPlanetGame] = planet;
@@ -241,6 +239,7 @@ const App: React.FC = () => {
   const [notification, setNotification] = useState<{ message: string | { en: string; zh: string }; type: 'success' | 'warning' | 'error' } | null>(null);
   const [saveNotice, setSaveNotice] = useState<{ userId: string; outcome: SessionSaveOutcome } | null>(null);
   const imageGenDebugRef = useRef<ImageGenDebugEntry[]>([]);
+  const imageDebugTimer = useRef<number | undefined>(undefined);
 
   const showNotification = (message: string | { en: string; zh: string }, type: 'success' | 'warning' | 'error' = 'success') => {
     const next = { message, type };
@@ -276,14 +275,15 @@ const App: React.FC = () => {
       payload,
     };
 
-    imageGenDebugRef.current = [...imageGenDebugRef.current, entry].slice(-300);
-    try {
-      localStorage.setItem(IMAGE_GEN_DEBUG_STORAGE_KEY, JSON.stringify(imageGenDebugRef.current));
-    } catch {
+    const logs = imageGenDebugRef.current;
+    logs.push(entry);
+    if (logs.length > 300) logs.shift();
+    if (imageDebugTimer.current === undefined) {
+      imageDebugTimer.current = window.setTimeout(() => {
+        imageDebugTimer.current = undefined;
+        try { localStorage.setItem(IMAGE_GEN_DEBUG_STORAGE_KEY, JSON.stringify(imageGenDebugRef.current)); } catch { /* diagnostics only */ }
+      }, 1000);
     }
-
-    (window as any).__vibeImageGenDebug = imageGenDebugRef.current;
-    console.log('[image-gen-debug]', entry);
   }, []);
 
   useEffect(() => {
@@ -307,8 +307,12 @@ const App: React.FC = () => {
     (window as any).clearImageGenDebug = () => {
       imageGenDebugRef.current = [];
       localStorage.removeItem(IMAGE_GEN_DEBUG_STORAGE_KEY);
-      (window as any).__vibeImageGenDebug = [];
+      (window as any).__vibeImageGenDebug = imageGenDebugRef.current;
       console.log('[image-gen-debug] logs cleared');
+    };
+    return () => {
+      window.clearTimeout(imageDebugTimer.current);
+      imageDebugTimer.current = undefined;
     };
   }, []);
 
@@ -324,12 +328,6 @@ const App: React.FC = () => {
     definitionBackfillEpochRef.current += 1;
     definitionBackfillControllerRef.current?.abort();
   }, []);
-
-  // 一次性自愈：登录后修复历史多词短语图片被双重编码的 public_url（get up / high heels 等）
-  useEffect(() => {
-    if (!session?.user?.id) return;
-    void healDoubleEncodedImageUrls();
-  }, [session?.user?.id]);
 
   // 同步状态
   const [syncingSessionId, setSyncingSessionId] = useState<string | null>(null);
@@ -360,18 +358,14 @@ const App: React.FC = () => {
     let cancelled = false;
 
     const loadCachedUrls = async () => {
-      const targetWords = words.filter(w => !w.image_url && cachedImageWordIds.has(w.id));
-      if (targetWords.length === 0) {
-        setCachedImageDataUrls(prev => {
-          const existingIds = new Set(words.map(w => w.id));
-          const next: Record<string, string> = {};
-          Object.keys(prev).forEach(id => {
-            if (existingIds.has(id)) next[id] = prev[id];
-          });
-          return next;
-        });
-        return;
+      if (!cachedImageWordIds.size && !Object.keys(cachedImageDataUrls).length) return;
+      const missing = words.filter(w => !w.image_url);
+      const targetWords = missing.filter(w => cachedImageWordIds.has(w.id) && !cachedImageDataUrls[w.id]);
+      const retained = new Set(missing.map(w => w.id));
+      if (Object.keys(cachedImageDataUrls).some(id => !retained.has(id))) {
+        setCachedImageDataUrls(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => retained.has(id))));
       }
+      if (!targetWords.length) return;
 
       const pairs = await Promise.all(
         targetWords.map(async (w) => {
@@ -385,7 +379,7 @@ const App: React.FC = () => {
       setCachedImageDataUrls(prev => {
         const next: Record<string, string> = { ...prev };
         for (const [id, url] of pairs) {
-          if (url) next[id] = url;
+          if (url && !prev[id]) next[id] = url;
         }
         return next;
       });
@@ -398,6 +392,9 @@ const App: React.FC = () => {
   }, [words, cachedImageWordIds]);
 
   // Edit Mode State
+  const inputExit = useRef<(() => void) | null>(null);
+  const [plannedFamily, setPlannedFamily] = useState<FamilyPlan | null>(null);
+  useEffect(() => { if (mode !== 'INPUT') setPlannedFamily(null); }, [mode]);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   
   // Test Mode Configuration State
@@ -429,7 +426,7 @@ const App: React.FC = () => {
 
   // Check for password reset in URL hash
   useEffect(() => {
-    const hash = window.location.hash;
+    const hash = entryHash ?? window.location.hash;
     if (hash && hash.includes('type=recovery')) {
       // Extract access_token from hash
       const params = new URLSearchParams(hash.substring(1));
@@ -540,6 +537,12 @@ const App: React.FC = () => {
   // Filtered Data for View (Soft Delete Logic)
   const visibleSessions = useMemo(() => sessions.filter(s => !s.deleted), [sessions]);
   const visibleWords = useMemo(() => words.filter(w => !w.deleted), [words]);
+  const testWords = useMemo(() => {
+    if (mode !== 'TEST' || testConfig?.kind !== 'CLASSIC' || !testConfig.family) return visibleWords;
+    const { family, wordIds } = testConfig;
+    const ids = new Set(wordIds);
+    return visibleWords.map(word => ids.has(word.id) ? forFamilyTest(word, family) : word);
+  }, [mode, testConfig, visibleWords]);
   const [reviewClock, setReviewClock] = useState(Date.now);
   useEffect(() => {
     const timer = window.setInterval(() => setReviewClock(Date.now()), 60000);
@@ -552,11 +555,14 @@ const App: React.FC = () => {
     if (!userId) return;
     let cancelled = false;
     let busy = false;
-    const sync = async () => {
+    const sync = async (initial = false) => {
       if (busy || cancelled || authUserIdRef.current !== userId) return;
       busy = true;
       try {
-        await syncPendingLearningProgress(userId);
+        const result = await syncPendingLearningProgress(userId);
+        // Login already reads every word. If the replay RPC finishes slightly
+        // later with no changes, don't immediately download all progress again.
+        if (initial && !Object.keys(result.projections).length) return;
         // Initial loading owns the full library read. Until it succeeds, only
         // upload pending answers; never launch a second library/media pipeline.
         if (cancelled || authUserIdRef.current !== userId
@@ -578,7 +584,7 @@ const App: React.FC = () => {
       } catch (error) { console.warn('[LearningSync] Records retained:', error); }
       finally { busy = false; }
     };
-    void sync();
+    void sync(true);
     const syncVisible = () => { if (document.visibilityState === 'visible') void sync(); };
     window.addEventListener('online', syncVisible);
     window.addEventListener('focus', syncVisible);
@@ -620,12 +626,15 @@ const App: React.FC = () => {
         setCoinBalance(-1); setPendingCoinReward(null); setDailyLoginReward(null);
         setDailyRewardSettled(false); setReviewReminderOwner(null); setLoginReviewDay(getShanghaiDateString());
         setConflictModal(null); setConflictChoice(null); setSyncingSessionId(null); setPendingSyncCount(0);
-        setEditingSessionId(null); setTestConfig(null); setShowQuickTestModal(false); setShowGamePickerModal(false);
+        setPlannedFamily(null); setEditingSessionId(null); setTestConfig(null); setShowQuickTestModal(false); setShowGamePickerModal(false);
         setShowDeleteConfirm(false); setIdsToDelete([]); setDeleteProgress(null); setIsDeleting(false);
         setSelectedDashboardSessionIds(new Set()); setHighlightRecentSessions(false);
         setUnlockedAchievements(new Set()); setAchievementQueue([]); setIsReconciled(false);
         setShowAccountPanel(false); setShowGlobalLeaderboard(false); setHasOpenedGlobalLeaderboard(false);
         setShowAdminConsole(false); setShowPronunciationMaintenancePanel(false);
+        // Set this in the same commit as the identity. Mounting an empty
+        // dashboard for one frame starts duplicate leaderboard and planet reads.
+        setLoadingData(Boolean(nextUserId));
         setCachedImageWordIds(new Set()); setCachedImageDataUrls({}); setDataError(null);
         latestWordsRef.current = [];
         setWords([]); setSessions([]); setDailyStats({});
@@ -639,6 +648,7 @@ const App: React.FC = () => {
         }
       }
       setSession(nextSession);
+      setAwaitingSession(false);
     };
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (!observedAuthEvent) applySession(session);
@@ -742,7 +752,7 @@ const App: React.FC = () => {
       // Coin balance loads in parallel (non-blocking; errors are swallowed
       // inside refreshCoinBalance so a wallet RPC failure can't break data load).
       void refreshCoinBalance();
-      Promise.all([
+      return Promise.all([
           fetchUserData(userId),
           fetchUserStats(userId),
           fetchUserAchievements(userId)
@@ -863,38 +873,6 @@ const App: React.FC = () => {
     setDailyLoginReward(null);
     setPendingCoinReward(null);
   };
-
-  // Background Task: Auto-generate images for words missing them
-  useEffect(() => {
-    if (!session?.user?.id) return;
-
-    const runTask = () => {
-      // Run the generation task. This is async but we don't await it here as it runs in background.
-      // generateImagesForMissingWords(session.user.id, (wordId, imagePath) => {
-      //   // Optimistically update local state so user sees images appear in real-time
-      //   setWords(prevWords => prevWords.map(w => {
-      //     if (w.id === wordId) {
-      //       return { ...w, image_path: imagePath, image_url: getImageUrl(imagePath) };
-      //     }
-      //     return w;
-      //   }));
-      // }).catch(err => {
-      //   console.error("Background image generation task failed", err);
-      // });
-    };
-
-    // Initial check after 10 seconds to allow initial load to settle
-    const initialTimer = setTimeout(runTask, 10000);
-
-    // Then check periodically (e.g. every 5 minutes)
-    const intervalTimer = setInterval(runTask, 5 * 60 * 1000);
-
-    return () => {
-      clearTimeout(initialTimer);
-      clearInterval(intervalTimer);
-    };
-  }, [session?.user?.id]);
-
 
   // Achievement Reconciliation (Phase 1: Silent Sync on Load)
   useEffect(() => {
@@ -1099,108 +1077,43 @@ const App: React.FC = () => {
     return 'updated';
   }, []);
 
-  // Background Process
-  const processBackgroundData = async (userId: string, wordsToProcess: any[]) => {
+  // Every new word starts one task when its meaning is chosen. A save can
+  // race that task, finish after it, or fall back to a local word ID. Consume
+  // the same result in all cases. Saving a meaning never starts a paid retry.
+  const applyDraftImages = async (userId: string, saved: SavedImageWord[], drafts: EditableWord[]) => {
     const identityRevision = authIdentityRevisionRef.current;
     const isCurrent = () => authUserIdRef.current === userId
       && authIdentityRevisionRef.current === identityRevision;
-    if (!isCurrent()) return;
-    if (!wordsToProcess || !Array.isArray(wordsToProcess)) {
-      appendImageGenDebug('background_process_invalid_input', { userId, wordsToProcessType: typeof wordsToProcess });
-      return;
-    }
-
-    appendImageGenDebug('background_process_start', {
-      userId,
-      total: wordsToProcess.length,
-      wordIds: wordsToProcess.map((w: any) => w.id),
-      words: wordsToProcess.map((w: any) => w.text),
-    });
-
-    const imageGenRuntimeInfo = (aiService as any).getImageGenerationDebugInfo?.();
-    appendImageGenDebug('image_gen_runtime_info', imageGenRuntimeInfo || { available: false });
-    appendImageGenDebug('image_gen_queue_snapshot', getImageGenerationQueueSnapshot());
-
-    if (wordsToProcess.length === 0) {
-      appendImageGenDebug('background_process_no_words', { reason: 'No words selected for processing' });
-      return;
-    }
-
-    for (const w of wordsToProcess) {
+    const byWord = new Map(drafts.filter(w => !w.id).map(w => [normalizeDefinitionBackfillKey(w.text, w.language), w]));
+    for (const word of saved) {
       if (!isCurrent()) return;
-        appendImageGenDebug('word_process_begin', { id: w.id, text: w.text, hasImagePath: !!w.image_path, hasAssetId: !!w.image_asset_id, language: w.language || 'en' });
-
-      if (w.imageQuotaExhausted) continue;
-      if (!w.image_path && !w.image_asset_id) {
-        try {
-                appendImageGenDebug('image_gen_request_start', { id: w.id, text: w.text });
-          const generated = await requestQueuedWordImage(w.text, { language: w.language || 'en', partOfSpeech: posOf(w), expectedUserId: userId, requestId: w.imageRequestId });
+      if (word.image_asset_id || word.image_url || word.image_path) continue;
+      const draft = byWord.get(normalizeDefinitionBackfillKey(word.text, word.language || 'en'));
+      if (!draft || !(draft.imageTask || draft.imageBase64 || draft.imageUrl)) continue;
+      try {
+        const image = await draft.imageTask;
+        if (!isCurrent()) return;
+        const url = image?.publicUrl || draft.imageUrl;
+        const bytes = image?.dataUrl || draft.imageBase64;
+        if (url) {
+          setWords(prev => prev.map(item => item.id === word.id
+            ? { ...item, image_url: url, image_asset_id: image?.assetId || item.image_asset_id }
+            : item));
+        } else if (bytes) {
+          await cacheGeneratedImageForWord(word, bytes);
           if (!isCurrent()) return;
-
-          // Edge function now handles upload and word linking
-          const publicUrl = generated.publicUrl;
-          const assetId = generated.assetId;
-
-          if (publicUrl || generated.dataUrl) {
-            appendImageGenDebug('image_gen_request_success', {
-              id: w.id, text: w.text, provider: generated.providerId,
-              source: generated.source, hasPublicUrl: !!publicUrl, hasAssetId: !!assetId,
-            });
-
-            // Client-side WebP conversion + upload to replace any non-WebP stored by edge function
-            let finalUrl = publicUrl;
-            if (generated.dataUrl && generated.source === 'generated') {
-              try {
-                const webpBlob = await compressToWebP(generated.dataUrl, 1024, 1024, 0.8);
-                if (webpBlob) {
-                  const reader = new FileReader();
-                  const webpDataUrl = await new Promise<string>((resolve) => { reader.onload = () => resolve(reader.result as string); reader.readAsDataURL(webpBlob); });
-                  if (!isCurrent()) return;
-                  // Upload the WebP to replace edge function's potentially-PNG storage
-                  await supabase.functions.invoke('image-migrate', {
-                    body: { action: 'upload-converted', word: w.text, language: w.language || 'en', webpDataUrl, sizeBytes: webpBlob.size },
-                  });
-                  appendImageGenDebug('image_webp_convert_success', { id: w.id, text: w.text, originalSize: generated.dataUrl.length, webpSize: webpBlob.size });
-                }
-              } catch (e) {
-                appendImageGenDebug('image_webp_convert_failed', { id: w.id, text: w.text, error: String(e) });
-              }
-            }
-
-            // Cache in browser if dataUrl is available
-            if (generated.dataUrl) {
-              await cacheGeneratedImageForWord({ id: w.id, text: w.text, language: w.language || 'en' }, generated.dataUrl);
-              if (!isCurrent()) return;
-              setCachedImageWordIds(prev => { const next = new Set(prev); next.add(w.id); return next; });
-              setCachedImageDataUrls(prev => ({ ...prev, [w.id]: generated.dataUrl! }));
-            }
-
-            if (!isCurrent()) return;
-            showLocalizedNotification(`Image generated: ${w.text}`, `🖼️ 已生成图片：${w.text}`, 'success');
-            setWords(prev => prev.map(word =>
-              word.id === w.id
-              ? { ...word, image_url: publicUrl || word.image_url, image_asset_id: assetId || word.image_asset_id }
-              : word
-            ));
-          } else {
-            appendImageGenDebug('image_gen_request_failed', { id: w.id, text: w.text, reason: 'no publicUrl or dataUrl' });
-            showLocalizedNotification(`Image generation failed for ${w.text}, including the fallback service.`, `⚠️ 图片生成失败：${w.text}（已自动尝试备用服务）`, 'warning');
-          }
-        } catch (e) {
-          if (!isCurrent()) return;
-          if (showImageNotice(e, userId)) continue;
-          console.warn(`Background image generation failed for ${w.text}:`, e);
-          appendImageGenDebug('image_gen_exception', { id: w.id, text: w.text, error: (e as any)?.message || String(e) });
-          showLocalizedNotification(`Image generation failed: ${w.text}`, `⚠️ 图片生成异常：${w.text}`, 'warning');
+          setCachedImageWordIds(prev => new Set(prev).add(word.id));
+          setCachedImageDataUrls(prev => ({ ...prev, [word.id]: bytes }));
+        } else continue;
+        appendImageGenDebug('draft_image_applied', { id: word.id, hasPublicUrl: !!url });
+        showLocalizedNotification(`Image generated: ${word.text}`, `🖼️ 已生成图片：${word.text}`, 'success');
+      } catch (error) {
+        if (!isCurrent()) return;
+        if (!showImageNotice(error, userId)) {
+          showLocalizedNotification(`Image generation failed: ${word.text}`, `⚠️ 图片生成异常：${word.text}`, 'warning');
         }
-      } else {
-        appendImageGenDebug('word_skip_has_existing_image', { id: w.id, text: w.text, imagePath: w.image_path, assetId: w.image_asset_id });
       }
-
-      // Historical meanings are handled by the shared paced queue below.
     }
-
-      appendImageGenDebug('background_process_complete', { total: wordsToProcess.length });
   };
 
   const handleGenerateImageForWord = useCallback(async (
@@ -1229,6 +1142,7 @@ const App: React.FC = () => {
       const userId = session.user.id;
       const generated = await requestQueuedWordImage(word.text, {
         language: word.language || 'en',
+        priority: 'interactive',
         force: !!word.hasExistingImage, // Force regeneration if replacing
         expectedUserId: userId,
       });
@@ -1243,30 +1157,10 @@ const App: React.FC = () => {
         return false;
       }
 
-      // Client-side WebP conversion + upload to replace any non-WebP stored by edge function
-      if (generated.dataUrl && generated.source === 'generated') {
-        try {
-          const webpBlob = await compressToWebP(generated.dataUrl, 1024, 1024, 0.8);
-          if (webpBlob) {
-            const reader = new FileReader();
-            const webpDataUrl = await new Promise<string>((resolve) => { reader.onload = () => resolve(reader.result as string); reader.readAsDataURL(webpBlob); });
-            await supabase.functions.invoke('image-migrate', {
-              body: { action: 'upload-converted', word: word.text, language: word.language || 'en', webpDataUrl, sizeBytes: webpBlob.size },
-            });
-            appendImageGenDebug('manual_webp_convert_success', { id: word.id, text: word.text, webpSize: webpBlob.size });
-          }
-        } catch (e) {
-          appendImageGenDebug('manual_webp_convert_failed', { id: word.id, text: word.text, error: String(e) });
-        }
-      }
-
-      // Cache in browser if dataUrl is available
-      if (generated.dataUrl) {
+      if (!publicUrl && generated.dataUrl) {
         await cacheGeneratedImageForWord({ id: word.id, text: word.text, language: word.language || 'en' }, generated.dataUrl);
-      }
-
-      setCachedImageWordIds(prev => { const next = new Set(prev); next.add(word.id); return next; });
-      if (generated.dataUrl) {
+        if (authUserIdRef.current !== userId) return false;
+        setCachedImageWordIds(prev => new Set(prev).add(word.id));
         setCachedImageDataUrls(prev => ({ ...prev, [word.id]: generated.dataUrl! }));
       }
       setWords(prev => prev.map(item =>
@@ -1305,7 +1199,7 @@ const App: React.FC = () => {
   ): Promise<'saved' | 'retry' | 'aborted'> => {
     if (!session?.user) return 'aborted';
     setSaveNotice(null);
-    const idsToProcess = new Set<string>();
+    let inserted: SavedImageWord[] = [];
     const creditedDate = getShanghaiDateString();
     const creditAddedWords = (additions: { text: string; language?: string | null }[]) =>
       awardPlanetEffort(session.user.id, effort => creditSavedWords(effort, additions, words, creditedDate));
@@ -1319,11 +1213,11 @@ const App: React.FC = () => {
         
         // Words WITH IDs are existing words, check for updates
         const existingWordsInput = wordList.filter(w => !!w.id);
-        const originalSessionWords = words.filter(w => w.sessionId === editingSessionId);
+        const originalSessionWords = new Map(words.filter(w => w.sessionId === editingSessionId).map(w => [w.id, w]));
         
         const updatedWords = existingWordsInput.filter(w => {
              // Find original to compare
-             const original = originalSessionWords.find(ow => ow.id === w.id);
+             const original = originalSessionWords.get(w.id!);
              if (!original) return false;
 
              // Check if text changed or if new image provided (imageBase64)
@@ -1356,8 +1250,7 @@ const App: React.FC = () => {
         });
         
         creditAddedWords(newWordsData.map(({ text, language }) => ({ text, language })));
-        newWordsData.forEach((w: any) => idsToProcess.add(w.id));
-        updatedWords.forEach(w => idsToProcess.add(w.id));
+        inserted = newWordsData;
 
       } else {
         // CREATE NEW SESSION
@@ -1368,7 +1261,7 @@ const App: React.FC = () => {
           inputWords: wordList.map(w => w.text),
         });
         creditAddedWords(wordsData.map(({ text, language }) => ({ text, language })));
-        wordsData.forEach((w: any) => idsToProcess.add(w.id));
+        inserted = wordsData;
       }
     } catch (e) {
       if (authUserIdRef.current !== session.user.id) return 'aborted';
@@ -1389,8 +1282,9 @@ const App: React.FC = () => {
       };
 
       // 准备单词数据（不包含 base64 图片，避免 localStorage 超限）
+      const existingById = new Map(words.map(word => [word.id, word]));
       const wordsData: WordEntry[] = wordList.map(w => {
-        const existingWord = w.id ? words.find(ow => ow.id === w.id) : undefined;
+        const existingWord = w.id ? existingById.get(w.id) : undefined;
         return {
           ...existingWord,
           planetManual: existingWord?.planetManual ?? !w.id,
@@ -1454,6 +1348,7 @@ const App: React.FC = () => {
       setMode('DASHBOARD');
       setEditingSessionId(null);
 
+      void applyDraftImages(session.user.id, wordsData, wordList);
       showSessionSaveNotice('local');
       return 'saved';
     }
@@ -1471,28 +1366,15 @@ const App: React.FC = () => {
       setEditingSessionId(null);
       showSessionSaveNotice('cloud');
 
-      // Trigger Background Process
-      // A quick save can race the automatic draft request. Both callers should
-      // await the same generation and use the same server idempotency key.
-      const draftsByWord = new Map(wordList.map(w => [normalizeDefinitionBackfillKey(w.text, w.language), w]));
-      const wordsToProcess = dashboardWords.filter(w => idsToProcess.has(w.id)).map(w => {
-        const draft = draftsByWord.get(normalizeDefinitionBackfillKey(w.text, w.language));
-        return { ...w, imageRequestId: draft?.imageRequestId, imageQuotaExhausted: draft?.imageQuotaExhausted };
-      });
-      appendImageGenDebug('post_save_process_selection', {
-        idsToProcessCount: idsToProcess.size,
-        wordsToProcessCount: wordsToProcess.length,
-        wordsToProcess: wordsToProcess.map(w => ({ id: w.id, text: w.text, hasImagePath: !!w.image_path })),
-      });
-
-      if (idsToProcess.size > 0 && wordsToProcess.length === 0) {
-        showLocalizedNotification("Image generation could not start. No matching saved words were found. Please try again.", "⚠️ 生图任务未启动：保存后未匹配到可处理词条（请查看控制台 dumpImageGenDebug()）", 'warning');
+      if (inserted.length) {
+        const ids = new Set(inserted.map(w => w.id));
+        const refreshed = dashboardWords.filter(w => ids.has(w.id));
+        void applyDraftImages(session.user.id, refreshed, wordList);
       }
-
-      void processBackgroundData(session.user.id, wordsToProcess);
     } catch (error) {
       if (authUserIdRef.current !== session.user.id) return 'aborted';
       console.warn('[Session] Saved, but could not refresh the dashboard', error);
+      void applyDraftImages(session.user.id, inserted, wordList);
       setMode('DASHBOARD');
       setEditingSessionId(null);
       setDataError(copy('Your session was saved to the cloud. Reconnect to reload your word library.', '本批次已保存到云端。请重新连接以加载词库。'));
@@ -1868,8 +1750,8 @@ const App: React.FC = () => {
     setMode('TEST');
   };
 
-  const handleStartTestFromLibrary = (wordIds: string[]) => {
-    setTestConfig({ kind: 'CLASSIC', wordIds });
+  const handleStartTestFromLibrary = (wordIds: string[], family?: WordFamilyRef) => {
+    setTestConfig({ kind: 'CLASSIC', wordIds, family });
     setMode('TEST');
   };
 
@@ -1985,14 +1867,15 @@ const App: React.FC = () => {
     return <PasswordForgotRequest onBackToLogin={() => setShowPasswordForgot(false)} />;
   }
 
-  if (!session) {
+  if (!session && !awaitingSession) {
     if (showLanding) {
       return <LandingPage onStart={() => setShowLanding(false)} />;
     }
     return <Auth onForgotPassword={() => setShowPasswordForgot(true)} />;
   }
 
-  if (loadingData && words.length === 0 && sessions.length === 0) {
+  if (awaitingSession || (loadingData && (loadedDataIdentityRef.current?.userId !== dataUserId
+    || loadedDataIdentityRef.current?.revision !== dataIdentityRevision))) {
     return (
         <div className="min-h-screen flex items-center justify-center bg-dark-charcoal text-electric-blue font-headline text-2xl animate-pulse">
             {t.syncingNeuralLink}
@@ -2213,7 +2096,12 @@ const App: React.FC = () => {
         </div>
 
       <header className="h-16 border-b border-mid-charcoal bg-dark-charcoal/80 backdrop-blur-md fixed top-0 left-0 right-0 z-50 px-6 flex items-center justify-between">
-        <div role="button" tabIndex={0} onKeyDown={activatePanelFromKeyboard} className="relative flex items-center cursor-pointer" onClick={() => { setMode('DASHBOARD'); setEditingSessionId(null); setTestConfig(null); }}>
+        <div role="button" tabIndex={0} onKeyDown={activatePanelFromKeyboard} className="relative flex items-center cursor-pointer" onClick={() => {
+          if (mode === 'INPUT') { inputExit.current?.(); return; }
+          setMode('DASHBOARD');
+          setEditingSessionId(null);
+          setTestConfig(null);
+        }}>
           <img
             src="/monsterImages/home-logo.webp"
             alt=""
@@ -2314,6 +2202,8 @@ const App: React.FC = () => {
           <InputMode 
             userId={session.user.id}
             onImageNotice={showImageNotice}
+            exitRef={inputExit}
+            plannedFamily={plannedFamily}
             initialWords={editingSessionId ? visibleWords.filter(w => w.sessionId === editingSessionId) : undefined}
             currentLibrary={editingSessionId ? (sessions.find(s => s.id === editingSessionId)?.libraryTag || 'Custom') : 'Custom'}
             onComplete={handleSaveSession}
@@ -2366,7 +2256,7 @@ const App: React.FC = () => {
           ) : (
             <TestModeV2
               key={session.user.id}
-              allWords={visibleWords}
+              allWords={testWords}
               sessions={sessions}
               initialSessionIds={testConfig?.sessionIds || []}
               initialWordIds={testConfig?.wordIds}
@@ -2390,6 +2280,7 @@ const App: React.FC = () => {
                 words={visibleWords}
                 onClose={() => setMode('DASHBOARD')}
                 onAddWords={() => { setEditingSessionId(null); setMode('INPUT'); }}
+                onStartFamily={plan => { setPlannedFamily(plan); setEditingSessionId(null); setMode('INPUT'); }}
                 onTest={handleStartTestFromLibrary}
                 userId={session?.user?.id}
                 onRefresh={refreshData}
@@ -2907,16 +2798,17 @@ const ImagePreviewModal: React.FC<{
 
   // 键盘左右方向键切换上一张/下一张
   useEffect(() => {
-    if (!current || !hasMultiple) return;
+    if (!current) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      if (e.key === 'Escape') onClose();
+      else if (hasMultiple && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         if (!e.repeat) playInteractionSound('select');
         navigate(e.key === 'ArrowLeft' ? -1 : 1);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [current, hasMultiple, navigate]);
+  }, [current, hasMultiple, navigate, onClose]);
 
   // 缩略图窗口：当前张前后各 5 张
   const galleryWindow = useMemo(() => {
@@ -3106,7 +2998,7 @@ const Dashboard: React.FC<{
   const { isZh } = useLanguage();
   const tr = (en: string, zh: string) => isZh ? zh : en;
   const t = useT();
-  const [carouselIndex, setCarouselIndex] = useState(0);
+  const [requestedSlide, setCarouselIndex] = useState(0);
   const [previewImage, setPreviewImage] = useState<{ id: string; text: string; imageSrc: string; sessionId: string } | null>(null);
   const [showAllSessions, setShowAllSessions] = useState(false);
   const recentSessionsRef = useRef<HTMLDivElement>(null);
@@ -3131,23 +3023,28 @@ const Dashboard: React.FC<{
       .filter(Boolean) as { id: string; text: string; imageSrc: string; sessionId: string }[];
   }, [words, cachedImageDataUrls]);
 
+  // Bound the number of images and controls even when a library has thousands of words.
+  // Clamp during render as well as in the effect when a deletion shrinks the list.
+  const carouselIndex = requestedSlide < wordsWithImages.length ? requestedSlide : 0;
+  const slides = carouselWindow(wordsWithImages.length, carouselIndex);
+
   // 1. Auto-rotation logic (5 seconds)
   useEffect(() => {
     if (wordsWithImages.length <= 1) return;
 
     const timer = setInterval(() => {
-      setCarouselIndex(prev => (prev + 1) % wordsWithImages.length);
+      if (!document.hidden && !previewImage) setCarouselIndex(prev => (prev + 1) % wordsWithImages.length);
     }, 5000);
 
     return () => clearInterval(timer);
-  }, [wordsWithImages.length]);
+  }, [wordsWithImages.length, previewImage]);
 
   // Reset index if it goes out of sync with library updates
   useEffect(() => {
-    if (carouselIndex >= wordsWithImages.length && wordsWithImages.length > 0) {
+    if (requestedSlide !== carouselIndex) {
       setCarouselIndex(0);
     }
-  }, [wordsWithImages.length, carouselIndex]);
+  }, [requestedSlide, carouselIndex]);
 
   useEffect(() => {
     if (!highlightRecentSessions) return;
@@ -3211,26 +3108,29 @@ const Dashboard: React.FC<{
               {wordsWithImages.length > 0 ? (
                 <>
                   <div className="relative w-full h-full overflow-hidden">
-                    <div
-                      className="flex w-full h-full transition-transform duration-700 ease-out"
-                      style={{ transform: `translateX(-${carouselIndex * 100}%)` }}
-                    >
-                      {wordsWithImages.map((item) => (
+                    {slides.images.map(({ index, offset }) => {
+                      const item = wordsWithImages[index];
+                      return (
                         <button
                           key={item.id}
-                          className="relative w-full h-full shrink-0 text-left"
+                          className="absolute inset-0 w-full h-full text-left transition-transform duration-700 ease-out"
+                          style={{ transform: `translateX(${offset * 100}%)` }}
+                          aria-hidden={offset !== 0}
+                          tabIndex={offset === 0 ? 0 : -1}
                           onClick={() => openPreview(item)}
                           title={tr("Preview picture (right-click to save)", "点击预览大图（可右键保存）")}
                         >
                           <img
                             src={item.imageSrc}
+                            decoding="async"
+                            fetchPriority={offset === 0 ? 'auto' : 'low'}
                             alt={item.text}
                             className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110"
                           />
                           <div className="absolute inset-0 bg-gradient-to-t from-dark-charcoal via-transparent to-transparent opacity-80 shadow-[inset_0_-40px_60px_rgba(0,0,0,0.5)]"></div>
                         </button>
-                      ))}
-                    </div>
+                      );
+                    })}
                   </div>
 
                   {wordsWithImages.length > 1 && (
@@ -3257,7 +3157,7 @@ const Dashboard: React.FC<{
                     <p className="font-serif text-2xl text-white italic capitalize drop-shadow-lg">{wordsWithImages[carouselIndex].text}</p>
                     {wordsWithImages.length > 1 && (
                       <div className="flex gap-1 mt-3 pointer-events-auto">
-                          {wordsWithImages.map((_, idx) => (
+                          {slides.controls.map(idx => (
                               <button
                                 key={idx}
                                 onClick={() => setCarouselIndex(idx)}
@@ -3542,13 +3442,14 @@ const LibraryMode: React.FC<{
     words: WordEntry[];
     onClose: () => void;
     onAddWords: () => void;
-    onTest: (ids: string[]) => void;
+    onStartFamily: (plan: FamilyPlan) => void;
+    onTest: (ids: string[], family?: WordFamilyRef) => void;
     userId?: string;
-    onRefresh?: () => void;
+    onRefresh?: () => Promise<WordEntry[] | void> | void;
   cachedImageWordIds?: Set<string>;
   cachedImageDataUrls?: Record<string, string>;
   onGenerateImageForWord?: (word: { id: string; text: string; language?: string | null; hasExistingImage?: boolean }) => Promise<boolean>;
-}> = ({ words, onClose, onAddWords, onTest, userId, onRefresh, cachedImageWordIds = new Set(), cachedImageDataUrls = {}, onGenerateImageForWord }) => {
+}> = ({ words, onClose, onAddWords, onStartFamily, onTest, userId, onRefresh, cachedImageWordIds = new Set(), cachedImageDataUrls = {}, onGenerateImageForWord }) => {
   const { isZh } = useLanguage();
   const tr = (en: string, zh: string) => isZh ? zh : en;
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -3640,10 +3541,39 @@ const LibraryMode: React.FC<{
     }, [selectedLibraries]);
 
     const [searchTerm, setSearchTerm] = useState('');
+    const [familyPreview, setFamilyPreview] = useState<{ input: string; families: WordFamily[] } | null>(null);
+    const [familyNotice, setFamilyNotice] = useState('');
+    const [showFamilies, setShowFamilies] = useState(false);
+    const familyRequest = useRef(0);
+    const openFamily = async (word: WordEntry, preferred = savedFamily(word)) => {
+      const request = ++familyRequest.current;
+      setFamilyNotice(tr('Looking up word forms…', '正在查找词形…'));
+      try {
+        const families = await lookupFamilies(word.text, preferred);
+        if (request !== familyRequest.current) return;
+        setFamilyNotice(families.length ? '' : tr(`No word forms found for “${word.text}”.`, `暂未找到“${word.text}”的其他词形。`));
+        if (families.length) setFamilyPreview({ input: word.text, families });
+      } catch {
+        if (request === familyRequest.current) setFamilyNotice(tr('Word forms are unavailable. Please try again.', '词形表暂时不可用，请重试。'));
+      }
+    };
+    const [related, setRelated] = useState<{ key: string; forms: Set<string> } | null>(null);
+    useEffect(() => {
+      const key = formKey(searchTerm);
+      if (key.length < 2) return;
+      let active = true;
+      const timer = window.setTimeout(() => {
+        void lookupFamilies(key).then(families => {
+          if (active) setRelated({ key, forms: new Set(families.flatMap(f => f.forms.map(v => v.text))) });
+        }).catch(() => { /* Literal matches still work offline. */ });
+      }, 180);
+      return () => { active = false; window.clearTimeout(timer); };
+    }, [searchTerm]);
     const searchRef = useRef<HTMLInputElement>(null);
     const [randomCount, setRandomCount] = useState<string>('10');
     const [isMouseDown, setIsMouseDown] = useState(false);
     const [playingPreviewWordId, setPlayingPreviewWordId] = useState<string | null>(null);
+    const previewAudioRequest = useRef(0);
 
     // 字母点击自动滚动定位：每个字母分组节点的 ref 映射（'#' 作为 key 也合法）
     const letterSectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -3683,7 +3613,10 @@ const LibraryMode: React.FC<{
     }, [libraryFilteredWords]);
 
     const filteredWords = useMemo(() => {
-        let result = sortedWords.filter((w: WordEntry) => w.text.toLowerCase().includes(searchTerm.toLowerCase()));
+        const key = formKey(searchTerm);
+        let result = sortedWords.filter(w => !key || formKey(w.text).includes(key)
+          || w.meaning_options?.some(o => o.wordFamily?.headword === key)
+          || (related?.key === key && related.forms.has(formKey(w.text))));
 
         // Apply Mistake Bank filter
         // 应用错词库过滤
@@ -3697,17 +3630,21 @@ const LibraryMode: React.FC<{
             result = result.filter(w => w.error_count >= filterMinErrorCount);
         }
 
-        console.log('[LibraryMode] Filter stats:', {
-            totalWords: words.length,
-            libraryFiltered: libraryFilteredWords.length,
-            sortedWords: sortedWords.length,
-            searchTerm: searchTerm || '(empty)',
-            mistakeOnly: filterMistakeOnly,
-            minErrorCount: filterMinErrorCount,
-            filteredWords: result.length
-        });
         return result;
-    }, [sortedWords, searchTerm, words.length, libraryFilteredWords.length, filterMistakeOnly, filterMinErrorCount]);
+    }, [sortedWords, searchTerm, related, filterMistakeOnly, filterMinErrorCount]);
+
+    const [familyIndex, setFamilyIndex] = useState<FamilyIndex | null>(null);
+    useEffect(() => {
+      if (!showFamilies) return;
+      let cancelled = false;
+      setFamilyIndex(null);
+      void import('./services/wordFamilyLookup').then(m => m.inferLibraryFamilies(words, () => cancelled))
+        .then(index => { if (!cancelled) setFamilyIndex(index); })
+        .catch(() => { if (!cancelled) setFamilyIndex({ inferred: new Map(), paradigms: new Map() }); });
+      return () => { cancelled = true; };
+    }, [showFamilies, words]);
+    const familyGroups = useMemo(() => showFamilies ? groupSavedFamilies(filteredWords, familyIndex) : [],
+      [showFamilies, filteredWords, familyIndex]);
 
     // Group by letter
     const grouped = useMemo(() => {
@@ -3806,15 +3743,16 @@ const LibraryMode: React.FC<{
 
     const handlePreviewAudio = async (e: React.MouseEvent, word: WordEntry) => {
       e.stopPropagation();
-      if (playingPreviewWordId) return;
+      if (playingPreviewWordId === word.id) return;
+      const request = ++previewAudioRequest.current;
 
       setPlayingPreviewWordId(word.id);
       try {
-        await playWordAudioService(word.text, word.language || 'en');
+        await playWordAudioService(word.text, word.language || 'en', word.audio_url);
       } catch (error) {
         console.error('[LibraryMode] Preview audio failed:', error);
       } finally {
-        setPlayingPreviewWordId(null);
+        if (request === previewAudioRequest.current) setPlayingPreviewWordId(null);
       }
     };
 
@@ -3853,6 +3791,8 @@ const LibraryMode: React.FC<{
                 onClose={() => setPreviewId(null)}
             />
             
+            {familyPreview && <WordFamilyDialog {...familyPreview} words={words} onClose={() => setFamilyPreview(null)}
+              onStart={onStartFamily} onTest={onTest} />}
             {/* Sidebar Tools */}
             <div className="w-full md:w-80 flex flex-col gap-6 flex-shrink-0">
                 <div className="flex items-center gap-4 mb-2">
@@ -3892,10 +3832,9 @@ const LibraryMode: React.FC<{
                     selectedLibraries={selectedLibraries}
                     onChange={setSelectedLibraries}
                     availableLibraries={availableLibraries}
+                    words={words}
                     userId={userId || ''}
-                    onImportComplete={() => {
-                        if (onRefresh) onRefresh();
-                    }}
+                    onImportComplete={onRefresh}
                 />
 
                 {/* Advanced Filters Panel */}
@@ -4127,13 +4066,19 @@ const LibraryMode: React.FC<{
                             type="text" 
                             ref={searchRef}
                             value={searchTerm}
-                            onChange={e => setSearchTerm(e.target.value)}
-                            placeholder={tr("Search library...", "搜索单词库…")}
+                            onChange={e => { setSearchTerm(e.target.value); setFamilyNotice(''); }}
+                            placeholder={tr("Search words and forms…", "搜索单词或词形…")}
                             className="w-full bg-dark-charcoal border border-mid-charcoal rounded-xl py-2 pl-10 pr-4 text-white focus:border-electric-blue outline-none transition-all font-mono text-sm"
                         />
                     </div>
                     
                     <div className="flex gap-2 w-full md:w-auto justify-end">
+                         {(showFamilies || words.length > 0) && (
+                           <button type="button" aria-pressed={showFamilies} onClick={() => { setShowFamilies(!showFamilies); setFamilyNotice(''); }}
+                             className="px-4 rounded-xl border border-electric-blue/40 text-electric-blue font-body text-sm hover:bg-electric-blue/10">
+                             {showFamilies ? tr('All words', '按字母查看') : tr('Word families', '按词族查看')}
+                           </button>
+                         )}
                          {selectedIds.size > 0 && (
                             <>
                                 <button 
@@ -4161,9 +4106,30 @@ const LibraryMode: React.FC<{
                     </div>
                 </div>
 
+                {familyNotice && <p className="px-6 py-2 text-sm text-amber-200" role="status">{familyNotice}</p>}
                 {/* Word List */}
                 <div className="flex-1 overflow-y-auto custom-scrollbar p-6 bg-dark-charcoal/30">
-                    {Object.keys(grouped).length === 0 ? (
+                    {showFamilies ? (
+                      <div className="space-y-3">
+                        <p className="text-sm text-slate-300" role="status">{!familyIndex
+                          ? tr('Organizing your library…', '正在整理词库…') : familyGroups.length
+                          ? tr('Open a family to compare, add or test forms. * indicates a suggestion for an older entry.', '打开词族，对照词形、补充新词或测验已收录的词。带 * 的旧词按拼写推断，未改动原记录。')
+                          : tr('No saved families match these filters.', '当前筛选范围没有已保存的词族。')}</p>
+                        {familyGroups.map(({family, members, paradigm}) => (
+                          <button key={family.kind + family.headword} className="grid w-full grid-cols-[12rem_1fr_auto] gap-5 items-center rounded-xl border border-mid-charcoal bg-light-charcoal hover:border-electric-blue p-5 text-left"
+                            onClick={() => void openFamily(members[0], family)}>
+                            <span><span className="block text-xs text-electric-blue">{familyTitle(family, isZh)}</span>
+                              <strong lang="en" className="font-serif text-2xl text-white break-words">{family.headword}</strong></span>
+                            <span className="flex gap-x-5 gap-y-2 flex-wrap">{members.map(member => <span key={member.id}>
+                              {paradigm && <span className="block text-[11px] text-slate-300">{rolesOf(paradigm, member.text, isZh)}</span>}
+                              <span lang="en" className="block text-white font-mono">{member.text}{familyIndex?.inferred.has(member.id) && <small className="text-amber-200"> *</small>}</span>
+                              <span className="text-xs text-slate-400">{member.meaning_options?.find(o => o.wordFamily?.kind === family.kind && o.wordFamily.headword === family.headword)?.meaningZh || member.definition_cn}</span>
+                            </span>)}</span>
+                            <span className="material-symbols-outlined text-electric-blue">chevron_right</span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : Object.keys(grouped).length === 0 ? (
                         <div className="h-full flex flex-col items-center justify-center gap-3 text-text-light">
                             <DailyCompanion pose="wait" size={152} />
                             <p role="status" className="font-headline text-xl">{words.length ? tr('No matching words', '没有符合筛选条件的单词') : tr('Your library is empty', '你的词库还是空的')}</p>
@@ -4195,6 +4161,7 @@ const LibraryMode: React.FC<{
                                             const severity = getErrorSeverity(word.error_count);
                                           const hasGeneratedImage = (cachedImageWordIds.has(word.id) || !!word.image_url || !!word.image_path);
                                           const isGenerating = generatingWordIds.has(word.id);
+                                          const family = savedFamily(word);
                                             return (
                                                 <div
                                                     data-ui-sound="select"
@@ -4260,6 +4227,13 @@ const LibraryMode: React.FC<{
                                                       </button>
 
                                                       <div className="flex items-center gap-2 flex-wrap ml-auto">
+                                                        {(!word.language || /^en(?:-|$)/i.test(word.language)) && (
+                                                          <button type="button" onClick={event => { event.stopPropagation(); void openFamily(word); }}
+                                                            aria-label={tr(`View forms of ${word.text}`, `查看 ${word.text} 的词形`)}
+                                                            className="rounded-md py-1 px-2 text-xs text-electric-blue bg-electric-blue/5 hover:bg-electric-blue/15 max-w-36 truncate">
+                                                            {family ? tr(`Family · ${family.headword}`, `词族 · ${family.headword}`) : tr('Word forms', '查词形')}
+                                                          </button>
+                                                        )}
                                                         {/* Error Count Indicator - displays value directly */}
                                                         {word.error_count > 0 && (
                                                           <div className={`flex items-center gap-1 ${severity.color}`}>
@@ -4341,6 +4315,8 @@ const LibraryMode: React.FC<{
 const InputMode: React.FC<{ 
   userId: string,
   onImageNotice: (error: unknown, userId: string) => boolean,
+  exitRef: React.Ref<() => void>,
+  plannedFamily?: FamilyPlan | null,
   initialWords?: WordEntry[],
   currentLibrary: string, // The library tag of the session being edited (or 'Custom' for new sessions)
   onComplete: (words: EditableWord[], deletedIds: string[]) => Promise<'saved' | 'retry' | 'aborted'>,
@@ -4351,15 +4327,16 @@ const InputMode: React.FC<{
   cachedImageWordIds?: Set<string>,
   cachedImageDataUrls?: Record<string, string>,
   onGenerateImageForWord?: (word: { id: string; text: string; language?: string | null; hasExistingImage?: boolean }) => Promise<boolean>
-}> = ({ userId, onImageNotice, initialWords = [], currentLibrary, onComplete, onSaveFailure, onCancel, onDeleteWord, allWords, cachedImageWordIds = new Set(), cachedImageDataUrls = {}, onGenerateImageForWord }) => {
+}> = ({ userId, onImageNotice, exitRef, plannedFamily, initialWords = [], currentLibrary, onComplete, onSaveFailure, onCancel, onDeleteWord, allWords, cachedImageWordIds = new Set(), cachedImageDataUrls = {}, onGenerateImageForWord }) => {
   const { isZh } = useLanguage();
   const tr = (en: string, zh: string) => isZh ? zh : en;
   const [currentWords, setCurrentWords] = useState<EditableWord[]>(
-    initialWords.map(w => createEditableWord({
+    () => initialWords.map(w => createEditableWord({
       id: w.id,
       text: w.text,
       hasImage: !!w.image_url || !!w.image_path,
       imageUrl: w.image_url || undefined,
+      audioUrl: w.audio_url || undefined,
       definition_cn: w.definition_cn || undefined,
       definition_en: w.definition_en || undefined,
       meaning_options: w.meaning_options || undefined,
@@ -4380,6 +4357,12 @@ const InputMode: React.FC<{
   const companionDay = useLocalMonsterDay();
 
   useEffect(() => {
+    // Warm just the entry tools while the learner is typing the first word.
+    void aiService.preloadSpelling();
+    void import('./services/wordFamilyLookup').catch(() => { /* Optional, retry on submission. */ });
+  }, []);
+
+  useEffect(() => {
     if (saveFailed && !isSaving) saveButtonRef.current?.focus();
   }, [isSaving, saveFailed]);
   const [errorMsg, setErrorMsg] = useState<{ en: string; zh: string } | null>(null);
@@ -4394,6 +4377,17 @@ const InputMode: React.FC<{
   
   // Feature 1: Drill Logic
   const [targetWord, setTargetWord] = useState<string | null>(null);
+  const drillRef = useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    // A family choice may have scrolled into view under the fixed header.
+    // Reposition once when the target changes, never on each keystroke.
+    const drill = drillRef.current;
+    if (!drill || !targetWord) return;
+    const rect = drill.getBoundingClientRect();
+    if (rect.top < 64 || rect.bottom > window.innerHeight - 32) {
+      drill.scrollIntoView({ block: 'center', behavior: 'instant' });
+    }
+  }, [targetWord]);
   const [targetDefinitionCn, setTargetDefinitionCn] = useState<string | null>(null);
   const [targetDefinitionEn, setTargetDefinitionEn] = useState<string | null>(null);
   const [targetMeaningOptions, setTargetMeaningOptions] = useState<WordMeaningOption[]>([]);
@@ -4408,27 +4402,16 @@ const InputMode: React.FC<{
   } | null>(null);
   const meaningEditButtonRef = useRef<HTMLButtonElement>(null);
 
-  // Word-family drill. When the user enters an inflected form (went/shoes/...),
-  // `familySuggestion` holds the prompt banner data (user picks one of three).
-  // After they choose "add all", `familyQueue` drives the sequential 3× drill
-  // across each form. Both null in the normal single-word flow.
-  const [familySuggestion, setFamilySuggestion] = useState<{
-    inputText: string;
-    headword: string;
-    forms: string[];
-    reason: string;
-  } | null>(null);
-  const [familyQueue, setFamilyQueue] = useState<{
-    headword: string;
-    forms: string[];
-    index: number;
-  } | null>(null);
+  const [familySuggestion, setFamilySuggestion] = useState<{ input: string; families: WordFamily[] } | null>(null);
+  const [familyQueue, setFamilyQueue] = useState<(FamilyPlan & { index: number }) | null>(null);
+  const launchedPlan = useRef(false);
 
   // Feature 2: Audio
   const [playingAudio, setPlayingAudio] = useState<string | null>(null);
+  const audioRequest = useRef(0);
 
   // Bug Fix: Delete Confirmation
-  const [wordToDelete, setWordToDelete] = useState<{ index: number, item: any } | null>(null);
+  const [wordToDelete, setWordToDelete] = useState<EditableWord | null>(null);
   
   // Bug Fix: Unsaved Changes Warning
   const [showUnsavedWarning, setShowUnsavedWarning] = useState(false);
@@ -4438,36 +4421,34 @@ const InputMode: React.FC<{
   const processingLockRef = useRef(false);
   const fallbackMeaning = '暂无中文释义';
 
-  // 带图单词列表，用于全屏预览与缩略图导航（草稿图优先，其次持久化 URL，最后缓存）
+  // Saved entries can receive a new audio or image URL while the editor stays open.
+  const savedById = useMemo(() => new Map(initialWords.map(word => [word.id, word])), [initialWords]);
+  const hasWordImage = (word: EditableWord) => !!(word.imageBase64 || word.hasImage ||
+    (word.id && (savedById.get(word.id)?.image_url || cachedImageWordIds.has(word.id))));
   const inputItems = useMemo(() => {
+    if (!previewId) return [];
     return currentWords
       .map((w) => {
-        const src = w.imageBase64 || w.imageUrl || (w.id ? cachedImageDataUrls[w.id] : undefined);
+        const src = (w.id && savedById.get(w.id)?.image_url) || w.imageBase64 || w.imageUrl || (w.id && cachedImageDataUrls[w.id]);
         if (!src) return null;
         return { id: w.id || w.tempId, text: w.text, imageSrc: src };
       })
       .filter(Boolean) as { id: string; text: string; imageSrc: string }[];
-  }, [currentWords, cachedImageDataUrls]);
+  }, [currentWords, cachedImageDataUrls, savedById, previewId]);
 
   const validationStageLabel: Record<InputValidationStage, string> = {
     IDLE: tr('VALIDATING…', '正在验证…'),
     VALIDATING_SPELLING: tr('VALIDATING SPELLING…', '正在验证拼写…'),
     VALIDATING_PHRASE: tr('VALIDATING PHRASE STRUCTURE…', '正在验证短语结构…'),
     CHECKING_COLLOCATION: tr('CHECKING PHRASE NATURALNESS…', '正在检查短语搭配…'),
-    GENERATING_CHINESE_MEANING: tr('GETTING WORD MEANINGS…', '正在获取单词释义…'),
-    GENERATING_PRONUNCIATION: tr('GENERATING PRONUNCIATION…', '正在生成发音…'),
-    FINALIZING: tr('FINALIZING WORD…', '正在完成单词准备…'),
   };
 
   const validationStageStep: Partial<Record<InputValidationStage, number>> = {
     VALIDATING_SPELLING: 1,
     VALIDATING_PHRASE: 1,
     CHECKING_COLLOCATION: 2,
-    GENERATING_CHINESE_MEANING: 3,
-    GENERATING_PRONUNCIATION: 4,
-    FINALIZING: 5,
   };
-  const validationTotalSteps = 5;
+  const validationTotalSteps = validationStage === 'VALIDATING_SPELLING' ? 1 : 2;
 
   const normalizeAcceptedInput = (rawInput: string, suggestion?: string) => {
     const trimmedRaw = rawInput.trim();
@@ -4509,7 +4490,7 @@ const InputMode: React.FC<{
     return [buildFallbackMeaningOption(text, details)];
   };
 
-  const startWordDrill = (text: string, details?: ResolvedDictionaryDetails) => {
+  const startWordDrill = (text: string, repetitions = 1, details?: ResolvedDictionaryDetails) => {
     // Normalize internal whitespace before storing/using the drill target.
     // This keeps the saved word text clean AND makes the repeat comparison
     // resilient to accidental double-spaces/tabs in a phrase.
@@ -4524,7 +4505,7 @@ const InputMode: React.FC<{
     setTargetDefinitionEn(details?.definition_en || null);
     setTargetMeaningOptions(normalizedMeaningOptions);
     setTargetSelectedMeaningKey(selectedMeaningKey);
-    setDrillProgress(1);
+    setDrillProgress(repetitions);
     setInputValue('');
     setInputStatus('correct');
     playDing();
@@ -4539,7 +4520,7 @@ const InputMode: React.FC<{
     // Words deleted from initial set (via deletedIds or onDeleteWord immediate sync)
     const deletedCount = initialWords.length - currentWords.filter(w => w.id).length;
     const meaningsChanged = currentWords.some(w => {
-      const original = initialWords.find(item => item.id === w.id);
+      const original = w.id ? savedById.get(w.id) : undefined;
       return original && (w.definition_cn !== (original.definition_cn || undefined)
         || w.selected_meaning_key !== (original.selected_meaning_key || undefined)
         || JSON.stringify(w.meaning_options || []) !== JSON.stringify(original.meaning_options || []));
@@ -4572,14 +4553,11 @@ const InputMode: React.FC<{
       text,
       imageBase64: undefined,
       hasImage: false,
-      imageGenerating: true,
-      imageRequestId: crypto.randomUUID(),
       ...meanings,
       language: 'en',
     });
 
-    setCurrentWords(prev => [...prev, newEntry]);
-    triggerDraftImageGeneration(newEntry);
+    startDraftImage(newEntry, false);
     closeMeaningEditor();
     setTargetWord(null);
     setTargetDefinitionCn(null);
@@ -4593,7 +4571,7 @@ const InputMode: React.FC<{
       const nextIndex = familyQueue.index + 1;
       if (nextIndex < familyQueue.forms.length) {
         setFamilyQueue({ ...familyQueue, index: nextIndex });
-        startWordDrill(familyQueue.forms[nextIndex]);
+        startWordDrill(familyQueue.forms[nextIndex], 0);
       } else {
         setFamilyQueue(null);
       }
@@ -4601,6 +4579,7 @@ const InputMode: React.FC<{
   };
 
   const handleCancelClick = () => {
+    if (isSaving || isProcessing || familySuggestion || pendingMeaningSelection) return;
     if (hasUnsavedChanges()) {
       setShowUnsavedWarning(true);
     } else {
@@ -4608,64 +4587,63 @@ const InputMode: React.FC<{
     }
   };
 
-  const playWordAudio = async (text: string) => {
-      if (playingAudio) return;
-      setPlayingAudio(text);
+  React.useImperativeHandle(exitRef, () => handleCancelClick);
 
-      try {
-        // 直接使用本地 Web Speech API
-        await playWordAudioService(text, 'en');
-      } catch (e) {
-        console.error("Audio playback error:", e);
-      }
-      
-      setPlayingAudio(null);
+  const playWordAudio = async (text: string, language = 'en', audioUrl?: string) => {
+    if (playingAudio === text) return;
+    const request = ++audioRequest.current;
+    setPlayingAudio(text);
+    try {
+      await playWordAudioService(text, language, audioUrl);
+    } catch (error) {
+      console.error('Audio playback error:', error);
+    } finally {
+      if (request === audioRequest.current) setPlayingAudio(null);
+    }
   };
 
   const handleInputEnter = async () => {
-    if (processingLockRef.current || isProcessing) {
+    if (processingLockRef.current || isProcessing || familySuggestion || pendingMeaningSelection) {
       return;
     }
 
     setErrorMsg(null);
     setServiceErrorWord(null);
+    setCollocationWarning(null);
+    setPendingPhrase(null);
     setInputStatus('idle');
-    const trimmed = inputValue.trim();
+    const trimmed = collapseWhitespace(inputValue);
     if (!trimmed) return;
 
     // --- PHASE 1: New Word Validation ---
     if (!targetWord) {
-      // Local Check: Check within current session's word list
-      if (currentWords.some(w => w.text.toLowerCase() === trimmed.toLowerCase())) {
-          setErrorMsg({ en: `"${trimmed}" is already in this session.`, zh: `“${trimmed}”已在当前学习批次中。` });
-          playBuzzer();
-          return;
-      }
-      
-      // Global Check: Check if word exists anywhere in the user's collection
-      const existingWord = allWords.find(w => w.text.toLowerCase() === trimmed.toLowerCase());
-      if (existingWord) {
-          setErrorMsg({ en: `"${trimmed}" already exists in your collection.`, zh: `“${trimmed}”已在你的单词库中。` });
-          playBuzzer();
-          return;
-      }
-
       setIsProcessing(true);
       processingLockRef.current = true;
-
       try {
-        // Check if input is a phrase (contains spaces)
         const isPhrase = trimmed.includes(' ');
         setValidationStage(isPhrase ? 'VALIDATING_PHRASE' : 'VALIDATING_SPELLING');
-
-        let validation;
-        if (isPhrase) {
-          // Use phrase validation for multi-word inputs
-          validation = await aiService.validatePhrase(trimmed);
-        } else {
-          // Use single word validation
-          validation = await aiService.validateSpelling(trimmed);
+        const key = formKey(trimmed);
+        const draft = currentWords.find(w => formKey(w.text) === key);
+        const existing = draft ?? allWords.find(w => formKey(w.text) === key);
+        const families = await lookupFamilies(key, existing ? savedFamily(existing) : undefined, !existing)
+          .catch(() => [] as WordFamily[]);
+        // Only exact, dictionary-backed verb and adjective forms can override
+        // the US spellchecker's rejection of a valid variant, e.g. "learnt".
+        // Plurals inferred by pluralize must still pass spelling validation.
+        const verified = families.some(f => f.kind !== 'noun');
+        if (families.length && (verified || existing)) {
+          setFamilySuggestion({ input: trimmed, families });
+          return;
         }
+        if (existing) {
+          setErrorMsg(draft
+            ? { en: `"${trimmed}" is already in this session.`, zh: `“${trimmed}”已在当前学习批次中。` }
+            : { en: `"${trimmed}" already exists in your collection.`, zh: `“${trimmed}”已在你的单词库中。` });
+          playBuzzer();
+          return;
+        }
+
+        const validation = isPhrase ? await aiService.validatePhrase(trimmed) : await aiService.validateSpelling(trimmed);
 
         if (validation.serviceError) {
           setServiceErrorWord(trimmed);
@@ -4690,37 +4668,9 @@ const InputMode: React.FC<{
 
         const normalizedInput = normalizeAcceptedInput(trimmed, validation.suggestion);
 
-        // Word-family detection (single words only — mutually exclusive with the
-        // 2-word collocation check below). If the input is an inflected form, we
-        // surface its family (go/went/gone) so the user can choose to practise
-        // and store all forms. Load its lemma tables only after a valid token;
-        // an unavailable optional detector must not block the single-word flow.
-        if (!isPhrase) {
-          const family = await import('./services/wordFamilyService')
-            .then(({ detectWordFamily }) => detectWordFamily(normalizedInput))
-            .catch(error => {
-              console.warn('[wordFamilyService] Optional detector unavailable:', error);
-              return null;
-            });
-          if (family?.isFamilyMember && family.forms && family.forms.length > 1) {
-            const existingLower = new Set<string>([
-              ...currentWords.map(w => w.text.toLowerCase()),
-              ...allWords.map(w => w.text.toLowerCase()),
-            ]);
-            const freshForms = family.forms.filter(f => !existingLower.has(f.toLowerCase()));
-            // Only prompt if ≥2 forms are new — otherwise the family is already
-            // covered and a normal single-word add reads better.
-            if (freshForms.length >= 2) {
-              setFamilySuggestion({
-                inputText: normalizedInput,
-                headword: family.headword!,
-                forms: freshForms,
-                reason: family.reason!,
-              });
-              playBuzzer();
-              return;
-            }
-          }
+        if (families.length) {
+          setFamilySuggestion({ input: normalizedInput, families });
+          return;
         }
 
         // Handle 2-word phrase collocation check
@@ -4745,14 +4695,7 @@ const InputMode: React.FC<{
           }
         }
 
-        setValidationStage('GENERATING_PRONUNCIATION');
-        try {
-          const { preloadAudio } = await import('./services/pronunciationService');
-          await preloadAudio(normalizedInput, 'en');
-        } catch (error) {
-          console.warn('Pronunciation preload failed:', error);
-        }
-        setValidationStage('FINALIZING');
+        // Starting the drill already starts playback. Audio must never gate typing.
         startWordDrill(normalizedInput);
       } finally {
         setIsProcessing(false);
@@ -4786,7 +4729,11 @@ const InputMode: React.FC<{
   };
 
   const finishAddingWord = (text: string) => {
-    setPendingMeaningSelection({ text, initialDrafts: manualMeaningDrafts() });
+    const family = familyQueue?.family;
+    const initialDrafts = family && familyQueue.forms[familyQueue.index] === text
+      ? [{ partOfSpeech: familyPart[family.kind], meaningZh: '', wordFamily: { kind: family.kind, headword: family.headword } }]
+      : manualMeaningDrafts();
+    setPendingMeaningSelection({ text, initialDrafts });
     setTargetWord(null);
     setTargetDefinitionCn(null);
     setTargetDefinitionEn(null);
@@ -4798,6 +4745,7 @@ const InputMode: React.FC<{
   };
 
   const handleManualAdd = () => {
+    if (processingLockRef.current || isProcessing || familyQueue || targetWord || familySuggestion || pendingMeaningSelection) return;
     if (serviceErrorWord) {
       const text = serviceErrorWord;
       setServiceErrorWord(null);
@@ -4810,70 +4758,44 @@ const InputMode: React.FC<{
     }
   };
 
-  // Each family member receives its own meaning after its repetitions.
-  const startFamilyDrill = () => {
-    if (!familySuggestion) return;
-    const { forms, headword } = familySuggestion;
+  const startFamilyDrill = (plan: FamilyPlan) => {
+    if (!plan.forms.length) return;
+    const typed = familySuggestion && formKey(familySuggestion.input) === plan.forms[0];
     setFamilySuggestion(null);
-    setFamilyQueue({ headword, forms, index: 0 });
-    startWordDrill(forms[0]);
+    setFamilyQueue({ ...plan, index: 0 });
+    startWordDrill(plan.forms[0], typed ? 1 : 0);
   };
 
-  const addCurrentOnlyFromFamily = () => {
-    if (!familySuggestion) return;
-    const text = familySuggestion.inputText;
-    setFamilySuggestion(null);
-    startWordDrill(text);
-  };
+  useEffect(() => {
+    if (!plannedFamily || launchedPlan.current) return;
+    launchedPlan.current = true;
+    startFamilyDrill(plannedFamily);
+  }, [plannedFamily]);
 
-  const cancelFamilySuggestion = () => {
-    setFamilySuggestion(null);
+  const stopFamilyDrill = () => {
+    setPendingMeaningSelection(null);
+    setFamilyQueue(null);
+    setTargetWord(null);
     setInputValue('');
-  };
-
-  const initiateDelete = (index: number) => {
-      setWordToDelete({ index, item: currentWords[index] });
+    setDrillProgress(0);
+    setInputStatus('idle');
+    setErrorMsg(null);
   };
 
   const confirmDelete = async () => {
-      if (!wordToDelete) return;
-
-      console.log("🗑️ confirmDelete called for:", wordToDelete);
-
-      try {
-          // New word (not saved yet)
-          if (!wordToDelete.item.id) {
-              console.log("✅ Deleting new unsaved word");
-              const newWords = [...currentWords];
-              newWords.splice(wordToDelete.index, 1);
-              setCurrentWords(newWords);
-          } else {
-              // Existing word - Immediate server sync requested
-              if (onDeleteWord) {
-                  console.log("🔄 Calling onDeleteWord for ID:", wordToDelete.item.id);
-                  await onDeleteWord(wordToDelete.item.id);
-                  console.log("✅ onDeleteWord completed successfully");
-                  // Local update happens via prop update or manual splice if parent doesn't auto-refresh input list
-                  // Since we passed `initialWords`, `currentWords` is separate state. We must update it.
-                  const newWords = [...currentWords];
-                  newWords.splice(wordToDelete.index, 1);
-                  setCurrentWords(newWords);
-              } else {
-                  console.log("⚠️ No onDeleteWord handler, using fallback");
-                  // Fallback to old behavior if prop missing
-                  setDeletedIds(prev => [...prev, wordToDelete.item.id!]);
-                  const newWords = [...currentWords];
-                  newWords.splice(wordToDelete.index, 1);
-                  setCurrentWords(newWords);
-              }
-          }
-          setWordToDelete(null);
-      } catch (error) {
-          console.error("❌ confirmDelete failed:", error);
-          alert(tr('Could not delete this word. Please try again.', '删除单词失败，请重试。'));
-          // 即使失败也关闭模态框，让用户可以重试
-          setWordToDelete(null);
-      }
+    if (!wordToDelete) return;
+    const { id, tempId } = wordToDelete;
+    try {
+      if (id && onDeleteWord) await onDeleteWord(id);
+      else if (id) setDeletedIds(prev => [...prev, id]);
+      // Another draft might have finished while the server deleted this one.
+      setCurrentWords(prev => prev.filter(word => word.tempId !== tempId));
+    } catch (error) {
+      console.warn('[InputMode] Delete failed', error);
+      alert(tr('Could not delete this word. Please try again.', '删除单词失败，请重试。'));
+    } finally {
+      setWordToDelete(null);
+    }
   };
 
   const handleSubmitSession = async () => {
@@ -4892,34 +4814,37 @@ const InputMode: React.FC<{
     onSaveFailure();
   };
 
-  const triggerDraftImageGeneration = (draft: EditableWord) => {
-    void requestQueuedWordImage(draft.text, {
-      language: draft.language, expectedUserId: userId, requestId: draft.imageRequestId,
+  const startDraftImage = (draft: EditableWord, retry: boolean) => {
+    const task = requestQueuedWordImage(draft.text, {
+      language: draft.language, expectedUserId: userId,
+      priority: retry ? 'interactive' : 'background',
+      force: retry && hasWordImage(draft),
       partOfSpeech: draft.meaning_options?.find(option => option.key === draft.selected_meaning_key)?.partOfSpeech,
-    })
-      .then(({ dataUrl, publicUrl }) => {
-        setCurrentWords(prev => prev.map(item =>
-          item.tempId === draft.tempId
-            ? { ...item, imageBase64: dataUrl || undefined, imageUrl: publicUrl || undefined, hasImage: true, imageGenerating: false }
-            : item
-        ));
-      })
-      .catch((error) => {
-        onImageNotice(error, userId);
-        console.warn('[InputMode] draft image generation failed:', error);
-        setCurrentWords(prev => prev.map(item =>
-          item.tempId === draft.tempId
-            ? { ...item, imageGenerating: false, imageQuotaExhausted: isImageQuotaExhausted(error) }
-            : item
-        ));
-      });
+    });
+    const pending = { ...draft, imageTask: task };
+    setCurrentWords(prev => retry
+      ? prev.map(item => item.tempId === draft.tempId ? pending : item)
+      : [...prev, pending]);
+
+    const finish = (patch: Partial<EditableWord>) => {
+      setCurrentWords(prev => prev.map(item => item.tempId === draft.tempId && item.imageTask === task
+        ? { ...item, ...patch, imageTask: undefined }
+        : item));
+    };
+    void task.then(({ dataUrl, publicUrl }) => {
+      finish({ imageBase64: publicUrl ? undefined : dataUrl || undefined, imageUrl: publicUrl || undefined, hasImage: true });
+    }, error => {
+      finish({});
+      if (!retry && !onImageNotice(error, userId)) console.warn('[InputMode] draft image generation failed:', error);
+    });
+    return task;
   };
 
   const handleGenerateWordImageClick = async (event: React.MouseEvent, word: EditableWord) => {
     event.stopPropagation();
     if (generatingWordTempIds.has(word.tempId)) return;
 
-    const hasGeneratedImage = !!word.imageBase64 || !!word.hasImage || (!!word.id && cachedImageWordIds.has(word.id));
+    const hasGeneratedImage = hasWordImage(word);
     if (hasGeneratedImage) {
       const confirmed = window.confirm(tr(`"${word.text}" already has a picture. Generate a replacement?`, `"${word.text}" 已有图片，是否重新生成并替换当前图片？`));
       if (!confirmed) return;
@@ -4946,23 +4871,9 @@ const InputMode: React.FC<{
           ));
         }
       } else {
-        const generated = await requestQueuedWordImage(word.text, { language: word.language || 'en', expectedUserId: userId, force: hasGeneratedImage });
-        const base64 = generated.dataUrl;
-        if (base64 || generated.publicUrl) {
-          setCurrentWords(prev => prev.map(item =>
-            item.tempId === word.tempId
-              ? { ...item, imageBase64: base64 || undefined, imageUrl: generated.publicUrl || undefined, hasImage: true, imageQuotaExhausted: false }
-              : item
-          ));
-          alert(tr(`Picture generated for ${word.text}. Save the session to keep it.`, `已为 ${word.text} 生成图片（本地待保存）`));
-        } else {
-          alert(tr(`Could not generate a picture for ${word.text}.`, `图片生成失败：${word.text}`));
-        }
+        await startDraftImage(word, true);
       }
-    } catch (error: any) {
-      if (isImageQuotaExhausted(error)) {
-        setCurrentWords(prev => prev.map(item => item.tempId === word.tempId ? { ...item, imageQuotaExhausted: true } : item));
-      }
+    } catch (error) {
       if (onImageNotice(error, userId)) return;
       console.warn('[InputMode] generate image failed:', error);
       alert(tr(`Picture generation failed for ${word.text}.`, `图片生成异常：${word.text}`));
@@ -5016,7 +4927,7 @@ const InputMode: React.FC<{
         setInputValue(extracted);
       } else {
         alert(tr('Could not extract a word from the picture.', '未能从图片中识别出单词。'));
-      }handleCancelClick
+      }
       setIsProcessing(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
     };
@@ -5075,12 +4986,12 @@ const InputMode: React.FC<{
         </div>
       </div>
 
-      <div className="relative flex flex-col items-center">
+      <div ref={drillRef} className="word-entry-drill relative flex flex-col items-center">
         {/* Drill Indicators */}
         <div className="flex gap-3 mb-3 h-8 items-center" aria-label={tr(`Repetitions: ${drillProgress} of ${repeatCount}`, `重复拼写：${drillProgress}/${repeatCount}`)}>
             {familyQueue && (
               <div className="self-center flex items-center gap-2 mr-2 px-3 py-1 rounded-full bg-electric-blue/10 border border-electric-blue/30">
-                <span className="font-mono text-[10px] uppercase tracking-wider text-electric-blue">{tr('Family', '词族')} · {familyQueue.headword}</span>
+                <span className="font-mono text-[10px] uppercase tracking-wider text-electric-blue">{tr('Family', '词族')} · {familyQueue.family.headword}</span>
                 <span className="font-mono text-xs text-white">{familyQueue.index + 1}/{familyQueue.forms.length}</span>
                 <div className="flex gap-1 ml-1">
                   {familyQueue.forms.map((f, i) => (
@@ -5105,7 +5016,8 @@ const InputMode: React.FC<{
 
         <LargeWordInput
           fillWidth
-          autoFocus={!saveFailed}
+          manageFocus={!familySuggestion && !showUnsavedWarning && !pendingMeaningSelection}
+          autoFocus={!saveFailed && !familySuggestion && !showUnsavedWarning && !pendingMeaningSelection}
           fieldCorner={!pendingMeaningSelection && !previewId && !wordToDelete && !showUnsavedWarning && !saveFailed && (
             <DailyCompanion day={companionDay} pose="think" size={168}
               className="absolute left-0 top-0 z-10 -translate-x-1/4 -translate-y-[74%] drop-shadow-[0_4px_5px_#09091899]"
@@ -5115,12 +5027,14 @@ const InputMode: React.FC<{
           onChange={(v) => {
             setInputValue(v);
             if (errorMsg) setErrorMsg(null);
+            if (serviceErrorWord) setServiceErrorWord(null);
+            if (collocationWarning) { setCollocationWarning(null); setPendingPhrase(null); }
             if (inputStatus !== 'idle') setInputStatus('idle');
           }} 
           onEnter={handleInputEnter}
           placeholder={targetWord ? tr(`TYPE "${targetWord}"`, `输入“${targetWord}”`) : tr('TYPE WORD…', '输入单词…')}
           maxWidth="100%"
-          disabled={isProcessing || !!pendingMeaningSelection}
+          disabled={isProcessing || !!pendingMeaningSelection || !!familySuggestion}
           status={inputStatus}
           hintOverlay={targetWord ? undefined : undefined} 
           showProcessingOverlay={isProcessing}
@@ -5135,9 +5049,13 @@ const InputMode: React.FC<{
                  <div className="bg-light-charcoal/50 border border-electric-blue/30 p-4 rounded-2xl backdrop-blur-md">
                      <p className="font-mono text-[10px] uppercase text-text-dark mb-1"><HoverTranslationText text="Target" translation="目标单词" /></p>
                      <p className="break-words font-serif text-xl text-white">{targetWord}</p>
+                     {familyQueue && <p className="mt-1 text-sm text-amber-200">{rolesOf(familyQueue.family, targetWord, isZh)}</p>}
                      <div className="mt-3 border-t border-electric-blue/10 pt-3">
                        <p className="text-sm text-white leading-relaxed break-words">{tr('Add a Chinese meaning after the repetitions.', '完成重复输入后填写中文释义。')}</p>
                      </div>
+                       {familyQueue && <button className="text-slate-300 text-xs hover:text-white underline underline-offset-4 mt-2" type="button" onClick={stopFamilyDrill}>
+                         {tr('End this group', '结束本组练习')}
+                       </button>}
                        <p className="text-[10px] text-electric-blue mt-2"><HoverTranslationText text={`Type correctly ${repeatCount} times to add.`} translation={`连续正确输入 ${repeatCount} 次后即可添加。`} /></p>
                  </div>
             </div>
@@ -5153,7 +5071,7 @@ const InputMode: React.FC<{
         )}
 
         {serviceErrorWord && (
-          <div className="absolute top-full left-1/2 -translate-x-1/2 mt-4 flex justify-center animate-in slide-in-from-top-2 z-50 w-full max-w-md">
+          <div className="word-entry-choice absolute top-full left-1/2 -translate-x-1/2 mt-4 flex justify-center animate-in slide-in-from-top-2 z-50 w-full max-w-md">
             <div className="bg-light-charcoal border-2 border-electric-purple text-white px-8 py-6 rounded-2xl flex flex-col items-center gap-4 shadow-[0_0_40px_rgba(147,51,234,0.3)] w-full text-center">
                <div className="flex items-center gap-3 text-electric-purple mb-1">
                   <span className="material-symbols-outlined text-3xl">cloud_off</span>
@@ -5182,7 +5100,7 @@ const InputMode: React.FC<{
         )}
 
         {collocationWarning && (
-          <div className="absolute top-full left-1/2 -translate-x-1/2 mt-4 flex justify-center animate-in slide-in-from-top-2 z-50 w-full max-w-md">
+          <div className="word-entry-choice absolute top-full left-1/2 -translate-x-1/2 mt-4 flex justify-center animate-in slide-in-from-top-2 z-50 w-full max-w-md">
             <div className="bg-amber-900/90 border-2 border-amber-500 text-white px-8 py-6 rounded-2xl flex flex-col items-center gap-4 shadow-[0_0_40px_rgba(245,158,11,0.3)] w-full text-center backdrop-blur-sm">
                <div className="flex items-center gap-3 text-amber-400 mb-1">
                   <span className="material-symbols-outlined text-3xl">warning</span>
@@ -5218,44 +5136,9 @@ const InputMode: React.FC<{
           </div>
         )}
 
-        {familySuggestion && !collocationWarning && !serviceErrorWord && (
-          <div className="absolute top-full left-1/2 -translate-x-1/2 mt-4 flex justify-center animate-in slide-in-from-top-2 z-50 w-full max-w-md">
-            <div className="bg-amber-900/90 border-2 border-amber-500 text-white px-8 py-6 rounded-2xl flex flex-col items-center gap-4 shadow-[0_0_40px_rgba(245,158,11,0.3)] w-full text-center backdrop-blur-sm">
-               <div className="flex items-center gap-3 text-amber-400 mb-1">
-                  <span className="material-symbols-outlined text-3xl">hub</span>
-                  <span className="font-headline text-xl uppercase tracking-widest"><HoverTranslationText text="Word Family" translation="词族检测" /></span>
-               </div>
-               <p className="font-mono text-sm text-text-light leading-relaxed">
-                  <span className="text-electric-blue">"{familySuggestion.inputText}"</span> <HoverTranslationText text="belongs to the word family" translation="属于词族" /> <span className="text-electric-blue">{familySuggestion.headword}</span>
-               </p>
-               <p className="font-serif text-lg text-white tracking-wide">
-                  {familySuggestion.forms.join('  ·  ')}
-               </p>
-               <p className="text-xs text-text-dark"><HoverTranslationText text="Practise every form to master the family?" translation="把每个形式都加入练习吗？" /></p>
-               <div className="flex gap-3 w-full">
-                  <button
-                    onClick={cancelFamilySuggestion}
-                    className="flex-1 py-3 px-2 rounded-xl border border-mid-charcoal hover:bg-mid-charcoal transition-all font-mono text-xs uppercase tracking-widest"
-                  >
-                    <HoverTranslationText text="Cancel" translation="取消" />
-                  </button>
-                  <button
-                    data-ui-sound="off"
-                    onClick={addCurrentOnlyFromFamily}
-                    className="flex-1 py-3 px-2 rounded-xl border border-amber-500/50 text-amber-300 hover:bg-amber-500/10 transition-all font-mono text-xs uppercase tracking-widest"
-                  >
-                    <HoverTranslationText text="Just This" translation="只加当前" />
-                  </button>
-                  <button
-                    data-ui-sound="off"
-                    onClick={startFamilyDrill}
-                    className="flex-[1.4] py-3 px-2 rounded-xl bg-amber-500 text-white hover:bg-amber-600 transition-all font-sans font-bold text-sm shadow-lg shadow-amber-900/20"
-                  >
-                    <HoverTranslationText text={`Add All (${familySuggestion.forms.length})`} translation={`一起加入 (${familySuggestion.forms.length})`} />
-                  </button>
-               </div>
-            </div>
-          </div>
+        {familySuggestion && (
+          <WordFamilyDialog {...familySuggestion} words={allWords} sessionWords={currentWords.map(w => w.text)}
+            onStart={startFamilyDrill} onClose={() => { setFamilySuggestion(null); setInputValue(''); }} />
         )}
       </div>
 
@@ -5291,7 +5174,7 @@ const InputMode: React.FC<{
           </div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-            {currentWords.map((w, i) => (
+            {currentWords.map(w => (
               <MeaningFlipCard
                 key={w.tempId}
                 wordText={w.text}
@@ -5305,8 +5188,8 @@ const InputMode: React.FC<{
                 front={
                   <div className="group relative flex h-full items-center justify-between rounded-xl border border-mid-charcoal bg-light-charcoal p-3 text-center transition-all hover:border-text-light">
                     {(() => {
-                      const hasGeneratedImage = !!w.imageBase64 || !!w.hasImage || (!!w.id && cachedImageWordIds.has(w.id));
-                      const isGenerating = generatingWordTempIds.has(w.tempId) || !!w.imageGenerating;
+                      const hasGeneratedImage = hasWordImage(w);
+                      const isGenerating = generatingWordTempIds.has(w.tempId) || !!w.imageTask;
                       return (
                       <button
                         onClick={(event) => {
@@ -5330,7 +5213,7 @@ const InputMode: React.FC<{
                         <button data-ui-sound="off"
                             onClick={(event) => {
                               event.stopPropagation();
-                              playWordAudio(w.text);
+                              void playWordAudio(w.text, w.language, (w.id && savedById.get(w.id)?.audio_url) || w.audioUrl);
                             }}
                             className={`w-8 h-8 rounded-full flex items-center justify-center hover:bg-electric-blue hover:text-charcoal transition-colors ${playingAudio === w.text ? 'text-electric-green animate-pulse' : 'text-text-dark'}`}
                         >
@@ -5338,6 +5221,7 @@ const InputMode: React.FC<{
                         </button>
                         <div className="min-w-0 flex-1 text-left">
                           <span className="block truncate font-mono text-electric-blue">{w.text}</span>
+                          {savedFamily(w) && <span className="block text-[11px] text-amber-200 truncate">{tr('Family', '词族')} · {savedFamily(w)?.headword}</span>}
                           <span className={`mt-1 block text-[10px] font-mono uppercase tracking-[0.1em] ${normalizeChineseMeaning(w.meaning_options?.find(option => option.key === w.selected_meaning_key)?.meaningZh) || normalizeChineseMeaning(w.definition_cn) ? 'text-text-dark' : 'text-amber-300'}`}>
                             {normalizeChineseMeaning(w.meaning_options?.find(option => option.key === w.selected_meaning_key)?.meaningZh) || normalizeChineseMeaning(w.definition_cn)
                               ? tr('Flip to see the meaning', '点击翻面看中文')
@@ -5363,7 +5247,7 @@ const InputMode: React.FC<{
                     <button 
                         onClick={(event) => {
                           event.stopPropagation();
-                          initiateDelete(i);
+                          setWordToDelete(w);
                         }}
                         className="ml-2 w-8 h-8 rounded-lg flex items-center justify-center text-text-dark hover:bg-red-500 hover:text-white transition-colors"
                         title={tr("Remove word", "移除单词")}
@@ -5402,7 +5286,8 @@ const InputMode: React.FC<{
           initialDrafts={pendingMeaningSelection.initialDrafts}
           onConfirm={confirmMeaningSelection}
           continuesWithPronunciation={!pendingMeaningSelection.editingTempId && !!familyQueue && familyQueue.index + 1 < familyQueue.forms.length}
-          onCancel={pendingMeaningSelection.editingTempId ? closeMeaningEditor : undefined}
+          familyRole={familyQueue && !pendingMeaningSelection.editingTempId ? rolesOf(familyQueue.family, pendingMeaningSelection.text, isZh) : undefined}
+          onCancel={pendingMeaningSelection.editingTempId ? closeMeaningEditor : familyQueue ? stopFamilyDrill : undefined}
         />
       )}
 
@@ -5427,8 +5312,8 @@ const InputMode: React.FC<{
             >
                 <h3 className="text-xl font-headline text-white mb-2"><HoverTranslationText text="REMOVE WORD?" translation="要移除这个单词吗？" /></h3>
                 <p className="text-text-dark mb-6 text-sm">
-                    {tr('Remove', '确定移除')} <span className="text-electric-blue font-bold">"{wordToDelete.item.text}"</span>{tr('?', '？')}
-                    {wordToDelete.item.id && tr(' This permanently deletes it from your library.', ' 这会将其从单词库中永久删除。')}
+                    {tr('Remove', '确定移除')} <span className="text-electric-blue font-bold">"{wordToDelete.text}"</span>{tr('?', '？')}
+                    {wordToDelete.id && tr(' This permanently deletes it from your library.', ' 这会将其从单词库中永久删除。')}
                 </p>
                 <div className="flex gap-4">
                     <button 
