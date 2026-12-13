@@ -112,7 +112,7 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
     let previousView: PlanetGlobeProps['view'];
     let previousLight: PlanetGlobeProps['lastLit'];
     let flash: (ClaimMarker & { arcs: ClaimArc[]; duration: number; started?: number }) | undefined;
-    let flight: { from: Camera; dot: { lon: number; lat: number }; started?: number } | undefined;
+    let flight: { from: Camera; dot: { lon: number; lat: number }; duration: number; started?: number } | undefined;
     let hoverId: string | null = null;
     let drag:
       | { id: number; x: number; y: number; lastX: number; lastY: number; lastTime: number; moved: boolean }
@@ -157,13 +157,15 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
       const coast = !drag && !motion.matches && Math.hypot(velocityX, velocityY) > 0.28;
       if (flight) {
         flight.started ??= now;
-        const fraction = motion.matches ? 1 : (now - flight.started) / 950;
+        const fraction = motion.matches ? 1 : (now - flight.started) / flight.duration;
         Object.assign(camera, flyToDot(flight.from, flight.dot, fraction));
         if (fraction >= 1) { flight = undefined; hold(); }
       } else if (coast) {
-        camera.lon += velocityX * dt;
-        camera.lat = boundLatitude(camera.lat + velocityY * dt);
+        // Integrate the decay over the actual interval, including frames missed during a drag.
         const damping = Math.exp(-6.2 * dt);
+        const travel = (1 - damping) / 6.2;
+        camera.lon += velocityX * travel;
+        camera.lat = boundLatitude(camera.lat + velocityY * travel);
         velocityX *= damping;
         velocityY *= damping;
       } else if (
@@ -183,17 +185,19 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
         else flash = undefined;
       }
       drawPlanet(ctx, width, height, frame, latest.current, pulse, ripple);
-      if (flight) { later(16); return; }
+      // Wake before the next 60 Hz refresh during short movements. Keep the slower idle cadence.
+      if (flight || coast) { later(10); return; }
       if (ripple) {
         later(motion.matches ? flash!.duration * (1 - ripple.progress) + 1 : 20);
         return;
       }
-      if (!motion.matches) later(coast || drag ? 24 : 42);
+      if (!motion.matches) later(42);
       else if (latest.current.recentClaims?.size) {
         const nowMs = Date.now();
         let next = Infinity;
         for (const at of latest.current.recentClaims.values()) {
-          if (isRecentClaim(at, nowMs)) next = Math.min(next, at + recentClaimWindow - nowMs);
+          if (at > nowMs) next = Math.min(next, at - nowMs);
+          else if (isRecentClaim(at, nowMs)) next = Math.min(next, at + recentClaimWindow - nowMs);
         }
         if (Number.isFinite(next)) later(next + 1);
       }
@@ -222,11 +226,11 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
           const arcs = (light.routes ?? [light]).map(route => claimArc(route.source, route.id))
             .filter((arc): arc is ClaimArc => !!arc);
           flash = { ...light, arcs, duration: 2300 };
-          flight = { from: { ...camera }, dot: planetDots.get(light.id)! };
+          flight = { from: { ...camera }, dot: planetDots.get(light.id)!, duration: 950 };
           velocityX = velocityY = 0;
           leave();
           hold();
-        } else { flash = undefined; flight = undefined; }
+        } else { flash = undefined; }
       }
       if (v) {
         const reset = !previousView || v.reset !== previousView.reset;
@@ -235,17 +239,19 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
           const p = v.center && planetDots.get(v.center);
           flight = undefined;
           leave();
-          camera.lon = p ? p.lon : initialCamera.lon;
-          camera.lat = p ? p.lat : initialCamera.lat;
+          const dot = { lon: p ? p.lon : initialCamera.lon, lat: p ? p.lat : initialCamera.lat };
           const arc = p && claimArc(v.source, p.id);
           if (arc) {
             const direction = routeCameraDirection(arc);
-            camera.lon = Math.atan2(direction.x, direction.z) / radians;
-            camera.lat = Math.asin(Math.max(-1, Math.min(1, direction.y))) / radians;
+            dot.lon = Math.atan2(direction.x, direction.z) / radians;
+            dot.lat = Math.asin(Math.max(-1, Math.min(1, direction.y))) / radians;
           }
           velocityX = 0;
           velocityY = 0;
-          if (previousView) hold();
+          if (previousView && visible() && !motion.matches) {
+            flight = { from: { ...camera }, dot, duration: 520 };
+            hold();
+          } else Object.assign(camera, dot);
         }
         if (reset || v.zoom !== previousView?.zoom) { camera.zoom = boundZoom(v.zoom); leave(); }
       }
@@ -304,6 +310,7 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
       if (event.button !== 0 || drag || latest.current.active === false) return;
       discardPointerClick = false;
       if (mini && event.pointerType === 'touch') return;
+      flight = undefined;
       leave();
       drag = {
         id: event.pointerId,
@@ -396,6 +403,10 @@ export function PlanetGlobe(props: PlanetGlobeProps) {
       event.preventDefault();
       hold();
       leave();
+      if (flight && ['Enter', ' ', 'i', 'I'].includes(event.key)) {
+        camera.lon = flight.dot.lon;
+        camera.lat = flight.dot.lat;
+      }
       flight = undefined;
       velocityX = 0;
       velocityY = 0;

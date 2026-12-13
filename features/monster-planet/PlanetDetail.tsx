@@ -297,6 +297,12 @@ export function PlanetDetail({ isZh, onLanguageChange, active = true, onClose, p
           {[t('今日 · 邀请', 'Today · invite'), t('次日 · 任务', 'Day 2 · tasks'), t('第三日 · 结算', 'Day 3 · result')].map((item, i) => <li key={i} aria-current={day === i ? 'step' : undefined} className={day > i ? 'mp-done' : ''}>{item}</li>)}</ol>}
         {stage === 'map' && (!shared || shared.world) && <section className="mp-map-actions" aria-labelledby="mp-actions-title">
           <h3 id="mp-actions-title">{t('扩张你的领地！', 'Expand your territory!')}</h3>
+          <div className="mp-exploration">
+            <div><span>{t('星球开拓进度', 'World exploration')}</span> {owners.size} / {planetDots.size}
+              <strong>{formatPlanetArea(owners.size)}</strong>
+            </div>
+            <div aria-hidden="true"><i style={{ width: (100 * owners.size / planetDots.size) + '%' }} /></div>
+          </div>
           <div className="mp-action-tabs" role="tablist" aria-labelledby="mp-actions-title">
             {(['expand', 'challenge'] as const).map(mode => <button key={mode} type="button" role="tab"
               id={'mp-tab-' + mode} aria-controls={'mp-panel-' + mode} aria-selected={action === mode}
@@ -309,7 +315,7 @@ export function PlanetDetail({ isZh, onLanguageChange, active = true, onClose, p
             <p>{t('亲手添加新词，坚持每日测试，和大家一起点亮大陆。你的学习分占全服的份额越高，分到的领地越多。星球满图后，依然可以靠学习扩大版图。', 'Add words and test yourself to open land together. Your share of the planet’s learning score determines your share of that land. You can still gain ground when the planet is full.')}</p>
             <details className="mp-rules">
               <summary><Icon name="info" />{t('了解更多', 'Learn more')}</summary>
-              <p className="mp-world-share">{t(`已开拓 ${owners.size} / ${planetDots.size} 个陆地点（${formatPlanetArea(owners.size)}）。我的学习分占全服 ${myScoreShare}。`, `${owners.size} of ${planetDots.size} land dots are open (${formatPlanetArea(owners.size)}). Your share of all learning points is ${myScoreShare}.`)}</p>
+              <p className="mp-world-share">{t(`我的学习分占全服 ${myScoreShare}。`, `Your share of all learning points is ${myScoreShare}.`)}</p>
               <ul>
                 <li>{t('注册并手动保存过新词的账号参与分配。新老玩家使用相同的学习计分规则。', 'Registered players qualify by manually saving a word. The same learning rules apply to new and existing players.')}</li>
                 <li>{t(`每天前 ${EFFORT_RULES.dailyNewWordLimit} 个手动添加的新词各 +${EFFORT_RULES.newWord}，同词终身只计一次。`, `Earn +${EFFORT_RULES.newWord} for each of your first ${EFFORT_RULES.dailyNewWordLimit} manually added new words daily. Each word counts once in your lifetime.`)}</li>

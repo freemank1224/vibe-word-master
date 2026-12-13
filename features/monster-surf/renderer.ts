@@ -1,5 +1,6 @@
 import { SURF_HERO_Y, SURF_WORLD_WIDTH, SURF_RIDER_SCALE, SURF_MAX_VISIBLE_GULLS, surfMagnetRadius } from './constants.ts';
 import { createSeaMonsterRenderer, seaChaseCameraOffset, seaNavigationCameraOffset } from './seaMonsterRenderer.ts';
+import { createSeaSurface } from './seaSurface.ts';
 import { INKFIN_CROPS } from './seaMonsterArt.ts';
 import { SURF_CHARACTER_CROPS } from './surfCharacterArt.ts';
 import { chooseSurfPose, smoothSurfHeading, SURF_POSE_INDEX, type SurfPose } from './surfPose.ts';
@@ -28,12 +29,19 @@ export function createSurfRenderer(
   const context = canvas.getContext('2d', { alpha: false });
   if (!context) return { render: () => undefined, destroy: () => undefined };
   const ctx = context;
+  const water = createSeaSurface(ctx);
+  const shallows = ctx.createRadialGradient(0, 0, 0.8, 0, 0, 1.5);
+  shallows.addColorStop(0, '#129DAA98');
+  shallows.addColorStop(0.55, '#A1FFDD74');
+  shallows.addColorStop(1, '#87FFEA00');
   const seaMonster = createSeaMonsterRenderer(ctx, seaMonsterSprite);
   let width = 1000;
   let height = 580;
   let unit = 1;
   let heroY = 220;
   let disposed = false;
+  let lastFrame: SurfState | null = null;
+  let lastReduced = false;
   let wake: WakePoint[] = [];
   let previousTime = 0;
   let previousDistance = 0;
@@ -70,54 +78,6 @@ export function createSurfRenderer(
   const riderPaintUnit = () => Math.min(1.1, Math.max(0.85, unit)) * SURF_RIDER_SCALE;
   const setCanvasData = (name: string, value: string) => { if (canvas.dataset[name] !== value) canvas.dataset[name] = value; };
 
-  function water(state: SurfState, reduced: boolean) {
-    const sea = ctx.createLinearGradient(0, 0, width, height);
-    sea.addColorStop(0, '#6CD7E3'); sea.addColorStop(0.48, '#75DFE7'); sea.addColorStop(1, '#42C4D8');
-    ctx.fillStyle = sea; ctx.fillRect(0, 0, width, height);
-    // Soft shoals at the margins keep the sailing corridor clear and readable.
-    for (const side of [-0.07, 1.07]) {
-      const shoal = ctx.createRadialGradient(width * side, height * 0.53, 0, width * side, height * 0.53, width * 0.34);
-      shoal.addColorStop(0, '#B0F3D981'); shoal.addColorStop(0.6, '#A5EFD534'); shoal.addColorStop(1, '#88DFD900');
-      ctx.fillStyle = shoal; ctx.fillRect(0, 0, width, height);
-    }
-    const start = Math.floor((state.distance - heroY / unit) / 73) - 1;
-    const end = Math.ceil((state.distance + (height - heroY) / unit) / 73) + 1;
-    for (let row = start; row <= end; row += 1) {
-      for (let col = 0; col < 8; col += 1) {
-        const seed = row * 19 + col * 7;
-        const x = (col * 143 + random(seed) * 72 - 30) * unit;
-        const y = screenY(row * 73 + random(seed + 9) * 35, state);
-        const length = (14 + random(seed + 3) * 37) * unit;
-        const drift = reduced ? 0 : Math.sin(sceneTime * 0.8 + seed) * 2;
-        const alpha = 0.20 + random(seed + 13) * 0.21;
-        ctx.lineCap = 'round';
-        line([x, y + drift, x + length * 0.27, y + drift + 2 * unit, x + length * 0.66, y + drift + 2 * unit, x + length, y + drift], `rgba(231,255,252,${alpha})`, 2 * unit);
-        if (col % 3 === 0) line([x + 7 * unit, y + 5 * unit, x + length * 0.7, y + 5 * unit], '#229DBA18', unit);
-        if (random(seed + 43) > 0.55) ellipse(x + length + 12 * unit, y + 11 * unit, 1.2 * unit, 1 * unit, '#D5FBF77A');
-      }
-    }
-    ctx.lineCap = 'round';
-  }
-
-  function underwaterPlants(state: SurfState, reduced: boolean) {
-    const first = Math.floor((state.distance - heroY / unit - 100) / 225);
-    const last = Math.ceil((state.distance + (height - heroY) / unit + 100) / 225);
-    // These submerged plants are water detail, not solid scenery.
-    for (let row = first; row <= last; row += 1) {
-      for (let side = 0; side < 2; side += 1) {
-        const seed = row * 37 + side * 53;
-        const x = (side === 0 ? 40 + random(seed) * 70 : 890 + random(seed) * 70) * unit;
-        const y = screenY(row * 225 + random(seed + 2) * 100, state);
-        ctx.save(); ctx.globalAlpha = 0.13;
-        for (let i = 0; i < 5; i += 1) {
-          const sway = reduced ? 0 : Math.sin(sceneTime + i) * 4 * unit;
-          line([x + (i - 2) * 4 * unit, y, x + (i - 2) * 8 * unit + sway, y - 10 * unit, x + (i - 2) * 7 * unit + sway, y - (17 + random(seed + i) * 11) * unit], '#237C88', 3.2 * unit);
-        }
-        ctx.restore();
-      }
-    }
-  }
-
   function obstacle(item: SurfObstacle, state: SurfState, reduced: boolean) {
     const art = SURF_ISLAND_ART[item.variant % SURF_ISLAND_ART.length];
     if (!art) return;
@@ -133,8 +93,23 @@ export function createSurfRenderer(
     const spriteHeight = crop.height * sourceScale;
     const left = x - art.anchorX * sourceScale;
     const top = y - art.anchorY * sourceScale;
-    if (top > height + 30 || top + spriteHeight < -30 || left > width + 30 || left + spriteWidth < -30) return;
+    if (top > height || y + ry * 1.55 < 0 || x - rx * 1.55 > width || x + rx * 1.55 < 0) return;
     ctx.save();
+    // Broken foam lines expand over the transparent fringe of the native shoal.
+    ctx.save();
+    ctx.translate(x, y); ctx.scale(rx, ry);
+    ctx.fillStyle = shallows; ctx.fillRect(-1.5, -1.5, 3, 3);
+    ctx.restore();
+    const tide = reduced ? 0 : sceneTime * 1.7 + item.id;
+    for (let i = 0; i < 7; i++) {
+      const start = 0.1 + i * 0.44;
+      const pulse = Math.sin(tide + i * 0.72);
+      ctx.beginPath();
+      ctx.ellipse(x, y, rx * (1.1 + 0.04 * pulse), ry * (1.4 + 0.11 * pulse), 0,
+        start, start + 0.14 + 0.15 * random(item.id + i));
+      ctx.strokeStyle = i % 2 ? '#EFFFF4AD' : '#C4FFF590';
+      ctx.lineWidth = (1.7 - 0.5 * pulse) * unit; ctx.stroke();
+    }
     if (environment?.complete && environment.naturalWidth > 0) {
       // The native coastline includes its own shoals and foam, including inlets.
       ctx.drawImage(environment, crop.x, crop.y, crop.width, crop.height,
@@ -161,6 +136,7 @@ export function createSurfRenderer(
     ellipse(x + unit, y + size * 0.85, size * 0.7, size * 0.22, '#276C972E');
     // A faceted silhouette stays legible against the sea without resembling a gold coin.
     const face = 0.94 + Math.cos(shine) * 0.06;
+    const facet = x + Math.sin(shine) * size * 0.24;
     const left = x - size * 0.79 * face;
     const right = x + size * 0.79 * face;
     const crownY = y - size * 0.35;
@@ -168,11 +144,13 @@ export function createSurfRenderer(
     const bottomY = y + size;
     polygon([left, crownY, x - size * 0.38 * face, topY, x + size * 0.38 * face, topY,
       right, crownY, x, bottomY], '#815CE9', '#3A4C91', Math.max(1, size * 0.13));
-    polygon([left, crownY, x - size * 0.38 * face, topY, x, crownY], '#B8FFFF');
-    polygon([x - size * 0.38 * face, topY, x + size * 0.38 * face, topY, x, crownY], '#F2FFFE');
-    polygon([x + size * 0.38 * face, topY, right, crownY, x, crownY], '#52EAF0');
-    polygon([left, crownY, x, crownY, x, bottomY], '#44BBDD');
-    polygon([x, crownY, right, crownY, x, bottomY], '#8172EC');
+    polygon([left, crownY, x - size * 0.38 * face, topY, facet, crownY], '#B8FFFF');
+    polygon([x - size * 0.38 * face, topY, x + size * 0.38 * face, topY, facet, crownY], '#F2FFFE');
+    polygon([x + size * 0.38 * face, topY, right, crownY, facet, crownY], '#52EAF0');
+    polygon([left, crownY, facet, crownY, x, bottomY], '#58DBF3');
+    polygon([facet, crownY, right, crownY, x, bottomY], '#7560EC');
+    polygon([left, crownY, facet, crownY, x - size * 0.18, y + size * 0.55], '#B4FDFFE0');
+    polygon([facet, crownY, right, crownY, x + size * 0.18, y + size * 0.45], '#BFA6FF');
     line([left, crownY, right, crownY], '#C2FEFFB3', Math.max(0.7, size * 0.07));
     // Sparse, short glints keep large matrices readable instead of blinking as one mass.
     const shimmer = Math.max(0, Math.sin(shine)) ** 12;
@@ -308,18 +286,80 @@ export function createSurfRenderer(
 
   function wakeTrail(state: SurfState, reduced: boolean) {
     if (reduced || wake.length < 2) return;
-    const riderUnit = riderPaintUnit();
-    for (let i = 1; i < wake.length; i += 1) {
-      const point = wake[i]; const previous = wake[i - 1];
-      const age = clamp((state.elapsedMs - point.time) / 1250);
-      const spread = (12 + age * 27) * riderUnit;
-      const x = point.x * unit;
-      const y = screenY(point.distance, state) - 20 * riderUnit;
-      const previousY = screenY(previous.distance, state) - 20 * riderUnit;
-      const opacity = (1 - age) * 0.58;
-      for (const side of [-1, 1]) line([previous.x * unit + side * spread, previousY, x + side * spread, y], `rgba(245,255,250,${opacity})`, (1.7 + (1 - age) * 2.4) * riderUnit);
-      if (i % 3 === 0) ellipse(x + Math.sin(i * 7) * spread, y - 3 * riderUnit, (1.5 + age) * riderUnit, 1.4 * riderUnit, `rgba(245,255,250,${opacity * 0.8})`);
+    const k = riderPaintUnit();
+    const opacity = 1 - clamp((state.elapsedMs - wake[wake.length - 1].time - 60) / 390);
+    if (!opacity) return;
+    const start = screenY(wake[0].distance, state);
+    const fade = ctx.createLinearGradient(0, start, 0, heroY);
+    fade.addColorStop(0, '#BAFAFF00');
+    fade.addColorStop(0.64, '#C5FFF97A');
+    fade.addColorStop(1, state.chase.boostMs > 0 ? '#FFF8A5' : '#F0FFFD');
+    // Keep the foam anchored to each sample's birth time as old samples leave.
+    // Adjacent segments share endpoints and the live end follows the board every frame.
+    ctx.save();
+    ctx.beginPath();
+    for (const side of [-1, 1]) {
+      let px = state.x * unit + side * k * 11, py = heroY + 4 * k;
+      ctx.moveTo(px, py);
+      for (let i = wake.length - 1; i >= 0; i--) {
+        const point = wake[i];
+        const age = (state.elapsedMs - point.time) / 1250;
+        const ripple = Math.sin(point.time * 0.027 + side) * 2;
+        const spread = 12 + Math.sqrt(age) * 43 + ripple;
+        const x = point.x * unit + side * spread * k, y = screenY(point.distance, state);
+        ctx.quadraticCurveTo(px, py, (px + x) * 0.5, (py + y) * 0.5);
+        px = x; py = y;
+      }
+      ctx.lineTo(px, py);
     }
+    ctx.strokeStyle = fade;
+    ctx.lineWidth = 14 * k; ctx.globalAlpha = 0.27 * opacity; ctx.stroke();
+    ctx.lineWidth = 4 * k; ctx.globalAlpha = 0.96 * opacity; ctx.stroke();
+
+    ctx.beginPath();
+    for (const point of wake) {
+      const age = (state.elapsedMs - point.time) / 1250;
+      const x = point.x * unit + (random(point.time) - 0.5) * (38 + 98 * age) * k;
+      const y = screenY(point.distance, state);
+      const radius = (1 - age) * (1.2 + random(point.time + 73) * 3) * k;
+      ctx.moveTo(x + radius, y); ctx.ellipse(x, y, radius, radius * 1.4, 0, 0, TAU);
+    }
+    ctx.fillStyle = fade; ctx.fill();
+    ctx.restore();
+  }
+
+  function boardSpray(x: number, ready: boolean, reduced: boolean) {
+    const k = riderPaintUnit() * (ready ? 1.65 : 1);
+    const time = reduced ? 0 : sceneTime;
+    ctx.save(); ctx.translate(x, heroY); ctx.scale(k, k);
+    ellipse(0, 4, 32, 13, '#16668955');
+    ellipse(0, 3, 28, 9, '#B7FFFF9A');
+    for (const side of [-1, 1]) {
+      ctx.save(); ctx.scale(side, 1);
+      const reach = reduced ? 34 : 34 + Math.sin(time * 7 + side) * 2 + side * clamp(smoothedHeading / 15, -8, 8);
+      // Backwash folds away from the nose as the board digs into a turn.
+      ctx.beginPath(); ctx.moveTo(5, 14);
+      ctx.quadraticCurveTo(26, 13, reach + 7, -21);
+      ctx.quadraticCurveTo(reach - 9, -9, reach, -35);
+      ctx.quadraticCurveTo(20, -5, 5, 1);
+      ctx.fillStyle = '#8BF9F6CE'; ctx.fill();
+      ctx.beginPath(); ctx.moveTo(5, 14);
+      ctx.quadraticCurveTo(23, 13, reach + 7, -21);
+      ctx.quadraticCurveTo(26, 2, 23, -10);
+      ctx.quadraticCurveTo(18, 3, 5, 8);
+      ctx.fillStyle = '#F8FFFA'; ctx.fill();
+      if (!reduced) {
+        for (let i = 0; i < 8; i++) {
+          const t = (time * 1.9 + i / 8) % 1;
+          const lift = Math.sin(t * Math.PI);
+          const dx = 15 + t * (reach - 1 + random(i + side) * 15);
+          const dy = 6 - t * 13 - lift * (8 + random(i * side) * 25);
+          ellipse(dx, dy, lift * 1.8, lift * 3.3, '#ECFFFCED', 0.55);
+        }
+      }
+      ctx.restore();
+    }
+    ctx.restore();
   }
 
   function splash(x: number, y: number, progress: number, reduced: boolean, paintUnit = unit) {
@@ -349,12 +389,13 @@ export function createSurfRenderer(
       const ring = Math.floor(i / 7);
       // A fixed angular seed prevents the existing flock from snapping when a new gull joins.
       const angle = i * TAU * 0.381966 + ring * 0.7 + (reduced ? 0 : sceneTime * (1.5 - Math.min(ring, 5) * 0.12));
-      const front = Math.sin(angle) > 0;
+      const depth = Math.sin(angle);
+      const front = depth > 0;
       if (front !== foreground) continue;
       const orbitX = (34 + Math.sqrt(ring) * 19) * riderUnit;
       const orbitY = (11 + Math.sqrt(ring) * 10) * riderUnit;
       const targetX = cx + Math.cos(angle) * orbitX;
-      const targetY = cy + Math.sin(angle) * orbitY - ring * 4 * riderUnit;
+      const targetY = cy + depth * orbitY - ring * 4 * riderUnit;
       const age = state.elapsedMs - (gullArrivals[i] ?? 0);
       const arrival = reduced ? 1 : clamp(age / 1000);
       const ease = 1 - (1 - arrival) ** 3;
@@ -367,13 +408,13 @@ export function createSurfRenderer(
       const flapStep = reduced ? 2 : Math.floor(sceneTime * 8 + i * 1.7) % GULL_FLAP_SEQUENCE.length;
       const pose = GULL_FLAP_SEQUENCE[flapStep];
       const crop = SURF_GULL_CROPS[pose];
-      const wingspan = (front ? 36 : 32) * riderUnit;
+      const wingspan = (34 + 2 * depth) * riderUnit;
       const spriteScale = wingspan / GULL_WINGSPAN;
       const gullWidth = crop ? crop.width * spriteScale : wingspan;
       const gullHeight = crop ? crop.height * spriteScale : wingspan * 0.55;
       ctx.save(); ctx.translate(x, y);
-      ctx.rotate(reduced ? 0 : Math.cos(angle) * 0.17 - state.vx / 3000);
-      if (!front) ctx.globalAlpha = 0.88;
+      ctx.rotate(reduced ? 0 : Math.cos(angle) * 0.17 - smoothedHeading / 3000);
+      ctx.globalAlpha = 0.94 + 0.06 * depth;
       if (gullSprite?.complete && gullSprite.naturalWidth > 0 && crop) {
         ctx.drawImage(gullSprite, crop.x, crop.y, crop.width, crop.height,
           -gullWidth / 2, -gullHeight * GULL_BODY_ANCHORS[pose], gullWidth, gullHeight);
@@ -399,8 +440,9 @@ export function createSurfRenderer(
     const riderUnit = riderPaintUnit();
     const moving = phase === 'surfing' || phase === 'cleared' || phase === 'hurt';
     const ready = phase === 'ready';
-    const lean = moving && !reduced ? -clamp(smoothedHeading / 6_000, -0.025, 0.025) : 0;
-    const bob = reduced ? 0 : Math.sin(sceneTime * (moving ? 5.5 : 2.4)) * (moving ? 0.8 : 1.4) * riderUnit;
+    const lean = moving && !reduced ? -clamp(smoothedHeading / 2_100, -0.07, 0.07) : 0;
+    const jump = phase === 'cleared' ? 12 * Math.sin(Math.PI * clamp(state.phaseMs / 650)) : 0;
+    const bob = reduced ? 0 : (Math.sin(sceneTime * (moving ? 5.5 : 2.4)) * (moving ? 1.5 : 3) - jump) * riderUnit;
     const hurt = phase === 'hurt';
     const sinking = phase === 'sinking';
     const over = phase === 'over';
@@ -428,18 +470,11 @@ export function createSurfRenderer(
       }
       ctx.restore();
     }
-    if (moving) {
-      ellipse(x, heroY - 18 * riderUnit, 22 * riderUnit, 6 * riderUnit, '#E6FFF1A0', lean);
-      if (!reduced) {
-        for (const side of [-1, 1]) {
-          line([x + side * 12 * riderUnit, heroY + 5 * riderUnit, x + side * 25 * riderUnit, heroY - 15 * riderUnit, x + side * 30 * riderUnit, heroY - 27 * riderUnit], '#EFFFF2C1', 2.3 * riderUnit);
-        }
-      }
-    }
+    if (moving || ready) boardSpray(x, ready, reduced);
     if (!over && (!sinking || fallProgress < 0.9) && sprite?.complete && sprite.naturalWidth > 0 && crop && baseCrop) {
       // All poses use one source-pixel scale. A wider carve or taller celebration
       // changes its silhouette without resizing the monster's head and body.
-      const scale = (ready ? 160 : 120) * riderUnit / baseCrop.height;
+      const scale = (ready ? 196 : 120) * riderUnit / baseCrop.height;
       const drawWidth = crop.width * scale;
       const drawHeight = crop.height * scale;
       const anchorX = (crop.anchorX ?? crop.width * 0.5) * scale;
@@ -482,12 +517,19 @@ export function createSurfRenderer(
     if (disposed) return;
     const box = canvas.getBoundingClientRect();
     if (box.width < 1 || box.height < 1) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // The simulation returns the same object while paused or waiting for audio.
+    // Invalidate that still frame on resize, pixel-density change or motion toggle.
+    const pixelWidth = Math.round(box.width * dpr); const pixelHeight = Math.round(box.height * dpr);
+    const resized = width !== box.width || height !== box.height || canvas.width !== pixelWidth || canvas.height !== pixelHeight;
+    if (!resized && state === lastFrame && lastReduced === reducedMotion && (state.phase !== 'ready' || reducedMotion)) return;
+    lastFrame = state;
+    if (lastReduced !== reducedMotion) wake = [];
+    lastReduced = reducedMotion;
     width = box.width; height = box.height; unit = width / SURF_WORLD_WIDTH;
     heroY = height * SURF_HERO_Y + seaChaseCameraOffset(height, state.chase);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const pixelWidth = Math.round(width * dpr); const pixelHeight = Math.round(height * dpr);
     if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) { canvas.width = pixelWidth; canvas.height = pixelHeight; }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.lineJoin = 'round';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
     ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
     const ready = state.phase === 'ready';
     if (ready && !wasReady) readyStarted = performance.now();
@@ -503,10 +545,10 @@ export function createSurfRenderer(
     if (canvas.dataset.surfPose !== selectedPose) canvas.dataset.surfPose = selectedPose;
     if (canvas.dataset.surfCharacter !== String(state.monster)) canvas.dataset.surfCharacter = String(state.monster);
     previousMonster = state.monster;
-    if ((state.phase === 'surfing' || state.phase === 'hurt' || state.phase === 'cleared') && state.elapsedMs - lastWake >= 25) {
+    if (!reducedMotion && (state.phase === 'surfing' || state.phase === 'hurt' || state.phase === 'cleared') && state.elapsedMs - lastWake >= 25) {
       wake.push({ x: state.x, distance: state.distance, time: state.elapsedMs }); lastWake = state.elapsedMs;
     }
-    wake = wake.filter(point => state.elapsedMs - point.time < 1250);
+    while (wake.length && state.elapsedMs - wake[0].time >= 1250) wake.shift();
     updateCrystalBursts(state, resetMotion);
     previousTime = state.elapsedMs; previousDistance = state.distance;
     const visibleGulls = Math.min(SURF_MAX_VISIBLE_GULLS, state.correct);
@@ -532,7 +574,7 @@ export function createSurfRenderer(
     const seaFrame = preparedSeaFrame ? { ...preparedSeaFrame,
       y: preparedSeaFrame.y + navigationCameraOffset, top: preparedSeaFrame.top + navigationCameraOffset } : null;
     setCanvasData('seaMonsterCameraOffset', navigationCameraOffset.toFixed(3));
-    water(visualState, reducedMotion); underwaterPlants(visualState, reducedMotion);
+    water(visualState.distance, heroY / unit, height / unit, unit, reducedMotion ? 0 : sceneTime);
     wakeTrail(visualState, reducedMotion); crystals(visualState, reducedMotion);
     setCanvasData('gullMaxWingspan', (36 * riderPaintUnit()).toFixed(2));
     setCanvasData('gullOrbitY', (heroY - 118 * riderPaintUnit()).toFixed(2));

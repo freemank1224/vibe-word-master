@@ -128,6 +128,10 @@ function render(
     save: noop,
     restore: noop,
     translate: noop,
+    rotate: noop,
+    ellipse: noop,
+    roundRect: noop,
+    measureText: (text: string) => ({ width: text.length * 10 }),
     moveTo: noop,
     lineTo: noop,
     closePath: noop,
@@ -354,4 +358,51 @@ test('only occupied dots acquired within the rolling 24 hours carry the gold rin
     assert.equal(ringCount(at - recentClaimWindow, true), 0);
     assert.equal(ringCount(at, false), 0);
   }
+});
+
+test('stationary pulses reuse geometry while a new claim, expiration or camera move invalidates it', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  let skyPaints = 0;
+  const sky = new Proxy({ createRadialGradient: gradient, createLinearGradient: gradient }, {
+    get: (obj, key) => key === 'setTransform' ? () => skyPaints++ : Reflect.get(obj, key) ?? noop,
+  });
+  const layer = { width: 0, height: 0, getContext: () => sky };
+  let lastCore: RecordedPath | undefined;
+  let ringCount = 0;
+  const context = new Proxy({
+    canvas: { width: 1200, height: 900, ownerDocument: { createElement: () => layer } },
+    fill(path: RecordedPath) { lastCore = path; },
+    stroke(path: RecordedPath) { ringCount += path.circles.length; },
+  }, { get: (obj, key) => Reflect.get(obj, key) ?? noop });
+  const dot = planetDots.get(mineHomeDot)!;
+  const camera = { lon: dot.lon, lat: dot.lat, zoom: 1 };
+  let owners = new Map([[dot.id, 'mine']]);
+  const recentClaims = new Map([[dot.id, now + 1]]);
+  const draw = (pulse = .5) => {
+    ringCount = 0;
+    const f = cameraFrame(600, 450, camera, true);
+    drawPlanet(context as unknown as CanvasRenderingContext2D, 600, 450, f, { owners, recentClaims, mini: true }, pulse);
+    return lastCore;
+  };
+  draw();
+  assert.equal(ringCount, 0);
+  now++;
+  const first = draw(0);
+  assert.ok(first);
+  assert.equal(ringCount, 1);
+  assert.equal(draw(1), first);
+  now += recentClaimWindow;
+  const expired = draw();
+  assert.equal(ringCount, 0);
+  owners = new Map([[dot.id, 'rival']]);
+  const transferred = draw();
+  assert.notEqual(transferred, expired);
+  camera.lon += 5;
+  assert.notEqual(draw(), transferred);
+  assert.equal(skyPaints, 1, 'rotating land does not repaint the sky');
+  camera.zoom = 1.5;
+  draw();
+  assert.equal(skyPaints, 2);
+  assert.equal(layer.width, 900, 'the backdrop is capped at 1.5x');
 });
