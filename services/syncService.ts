@@ -4,6 +4,7 @@
  */
 
 import { supabase } from '../lib/supabaseClient';
+import { saveSessionData } from './dataService';
 import type { WordEntry, InputSession } from '../types';
 import { createLocalBackupStore, indexedBackupKey, isOwnedLocalBackup, localBackupKey, mapCloudWord, newWordRow, requireBackupOwner, sessionWordContentKey, wordMetadata } from './sessionSyncModel.ts';
 import type { LocalBackup, OwnedLocalBackup, SessionWithSync, SyncStatus } from './sessionSyncModel.ts';
@@ -365,7 +366,7 @@ const assertCurrentUser = async (userId: string): Promise<void> => {
  */
 export const syncSessionToCloud = async (
   userId: string,
-  localSession: InputSession,
+  localSession: InputSession & { pendingCreate?: boolean },
   localWords: WordEntry[]
 ): Promise<SyncResult> => {
   try {
@@ -391,6 +392,13 @@ export const syncSessionToCloud = async (
         action: 'error',
         message: `Failed to check cloud: ${fetchError.message}`
       };
+    }
+
+    // A lost response is not an edit. Never overwrite newer metadata, media
+    // links or learning state just because the local fallback has a later time.
+    if (localSession.pendingCreate && !cloudSession?.deleted) {
+      const { wordsData } = await saveSessionData(userId, { session: localSession, words: localWords }, cloudSession ? 'resume' : 'queued');
+      return { success: true, action: wordsData.length ? 'uploaded' : 'skipped' };
     }
 
     // 场景 1: 云端不存在 → 直接上传

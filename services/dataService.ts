@@ -20,6 +20,7 @@ import {
 } from '../types';
 import { libraryTagBatches, summarizeLibrarySessions } from './librarySessions.ts';
 import { resolveMissingImageUrls } from './imageLibrary.ts';
+import { saveNewSession, type SessionCreation } from './sessionCreation.ts';
 import { requiresMeaningOptions } from './manualWordMeanings.ts';
 import { compressToWebP } from '../utils/imageUtils';
 import { aiService } from './ai';
@@ -213,104 +214,80 @@ async function insertManualWords(rows: Record<string, unknown>[]) {
   return write(rows.map(({ planet_manual: _source, ...original }) => original));
 }
 
+/** Use exactly the same reserved IDs online and when resuming a queued creation. */
 export const saveSessionData = async (
-  userId: string, 
-  targetCount: number, 
-  wordList: { text: string, imageBase64?: string, language?: string, definition_cn?: string, definition_en?: string, meaning_options?: WordMeaningOption[] | null, selected_meaning_key?: string | null }[],
-  libraryTag: string = 'Custom'
+  userId: string,
+  creation: SessionCreation,
+  mode: 'online' | 'queued' | 'resume' = 'online',
 ) => {
-  // 0. Global Deduplication Check
-  // Filter out words that already exist globally for this user (Active words only)
-  const texts = wordList.map(w => w.text);
-  const { data: existing } = await supabase
-      .from('words')
-      .select('text')
-      .eq('user_id', userId)
-      .in('text', texts)
-      .or('deleted.eq.false,deleted.is.null');
-
-  const existingSet = new Set((existing || []).map((e: any) => e.text));
-  const uniqueWordList = wordList.filter(w => !existingSet.has(w.text));
-
-  // Log dropped words for debugging
-  if (wordList.length > uniqueWordList.length) {
-    console.log(`[saveSessionData] Dropped ${wordList.length - uniqueWordList.length} duplicate words:`, 
-        wordList.filter(w => existingSet.has(w.text)).map(w => w.text));
-  }
-
-  // 1. Create Session
-  const { data: sessionData, error: sessionError } = await supabase
-    .from('sessions')
-    .insert({
-      user_id: userId,
-      word_count: uniqueWordList.length,
-      target_count: targetCount,
-      library_tag: libraryTag
-    })
-    .select()
-    .single();
-
-  if (sessionError) {
-      console.error("Error creating session:", sessionError.message);
-      throw sessionError;
-  }
-
-  // 2. Process Words (no client-side image upload - edge function handles it)
-  const wordsPayload = [];
-
-  for (const w of uniqueWordList) {
-    wordsPayload.push({
-      user_id: userId,
-      session_id: sessionData.id,
-      text: w.text,
-      language: w.language || 'en',
-      definition_cn: w.definition_cn || null,
-      definition_en: w.definition_en || null,
-      meaning_options: w.meaning_options || [],
-      selected_meaning_key: w.selected_meaning_key || null,
-      planet_manual: true,
-      tags: [libraryTag]
-    });
-  }
-
-  // 3. Bulk Insert Words
-  let wordsData = [];
-  if (wordsPayload.length > 0) {
-    const { data, error: wordsError } = await executeWordsMutationWithCompatibility<Record<string, unknown>[]>(
-      () => insertManualWords(wordsPayload),
-      () => insertManualWords(wordsPayload.map(stripMeaningFields)),
-      'saveSessionData.insert',
-      wordsPayload.some(word => requiresMeaningOptions(word.meaning_options)),
-    );
-
-    if (wordsError) {
-        console.error("Error inserting words:", wordsError.message);
-        throw wordsError;
-    }
-    wordsData = data || [];
-
-    if (wordsData?.length) {
-      triggerPronunciationBatch(wordsData);
-    }
-  }
-
-
-  // 4. Final Sync: Ensure word_count matches actual inserted words
-  const { count: finalCount } = await supabase
-    .from('words')
-    .select('*', { count: 'exact', head: true })
-    .eq('session_id', sessionData.id)
-    .eq('user_id', userId);
-
-  if (finalCount !== null && finalCount !== wordList.length) {
-    await supabase
-      .from('sessions')
-      .update({ word_count: finalCount })
-      .eq('id', sessionData.id)
-      .eq('user_id', userId);
-  }
-
-  return { sessionData, wordsData: wordsData || [] };
+  const { session } = creation;
+  const assertOwner = async () => {
+    const { data, error } = await supabase.auth.getSession();
+    if (error || !userId || data.session?.user.id !== userId) throw new Error('账号已切换，已停止保存原账号的批次。');
+  };
+  const wordsData = await saveNewSession<WordEntry>(creation, mode === 'resume', {
+    async existingTexts(texts) {
+      const matches: string[] = [];
+      for (let i = 0; i < texts.length; i += 100) {
+        await assertOwner();
+        const { data, error } = await supabase.from('words').select('text')
+          .eq('user_id', userId).in('text', texts.slice(i, i + 100))
+          .or('deleted.eq.false,deleted.is.null');
+        if (error) throw error;
+        for (const row of data ?? []) matches.push(row.text);
+      }
+      return matches;
+    },
+    async insertSession(batch) {
+      await assertOwner();
+      const { error } = await supabase.from('sessions').insert({
+        id: batch.id, user_id: userId, word_count: batch.wordCount,
+        target_count: batch.targetCount, library_tag: batch.libraryTag,
+        ...(mode !== 'online' && { created_at: new Date(batch.timestamp).toISOString() }),
+      });
+      if (!error) return 'created';
+      if (error.code !== '23505') throw error;
+      // The original write may have reached the server before its response
+      // was lost. Only resume a live batch belonging to this account.
+      await assertOwner();
+      const existing = await supabase.from('sessions').select('id')
+        .eq('id', batch.id).eq('user_id', userId)
+        .or('deleted.eq.false,deleted.is.null').maybeSingle();
+      if (existing.error || !existing.data) throw existing.error ?? error;
+      return 'existing';
+    },
+    async existingIds(ids) {
+      const matches: string[] = [];
+      for (let i = 0; i < ids.length; i += 100) {
+        await assertOwner();
+        const { data, error } = await supabase.from('words').select('id')
+          .eq('user_id', userId).eq('session_id', session.id).in('id', ids.slice(i, i + 100));
+        if (error) throw error;
+        for (const row of data ?? []) matches.push(row.id);
+      }
+      return matches;
+    },
+    async insertWords(words) {
+      const rows = words.map(w => ({
+        id: w.id, user_id: userId, session_id: session.id, text: w.text, language: w.language || 'en',
+        definition_cn: w.definition_cn, definition_en: w.definition_en,
+        meaning_options: w.meaning_options ?? [], selected_meaning_key: w.selected_meaning_key,
+        planet_manual: true, tags: w.tags,
+        ...(mode !== 'online' && { created_at: new Date(w.timestamp).toISOString() }),
+      }));
+      await assertOwner();
+      const { data, error } = await executeWordsMutationWithCompatibility<WordEntry[]>(
+        () => insertManualWords(rows),
+        () => insertManualWords(rows.map(stripMeaningFields)),
+        'saveSessionData.insert',
+        rows.some(word => requiresMeaningOptions(word.meaning_options)),
+      );
+      if (error) throw error;
+      return data ?? [];
+    },
+  });
+  if (mode === 'online' && wordsData.length) triggerPronunciationBatch(wordsData);
+  return { wordsData };
 };
 
 export const modifySession = async (

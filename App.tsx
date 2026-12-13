@@ -5,6 +5,7 @@ import type { WordFamily, WordFamilyRef } from './services/wordFamilyTypes';
 import { carouselWindow } from './utils/carouselWindow';
 import { createLazyFeature } from './components/LazyFeature';
 import { fetchUserData, fetchUserLearningProgress, invalidateUserDataReads, fetchUserStats, saveSessionData, modifySession, updateWordStatus, updateWordStatusV2, deleteSessions, deleteWordsByIds, fetchUserAchievements, saveUserAchievement, DeleteProgress, recordPuzzleGameRound } from './services/dataService';
+import { createSessionIdentity, type SessionIdentity } from './services/sessionCreation';
 import { resolveStatsUpdate, compareVersions, mergeStats } from './utils/versionMerge';
 import { processPendingSyncs, getPendingSyncCount, enqueuePendingSync, hasUnattributedLegacySyncs } from './services/offlineSyncQueue';
 import {
@@ -1194,10 +1195,12 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
 
   // Handle Save (New Session or Update Existing)
   const handleSaveSession = async (
-    wordList: EditableWord[], 
-    deletedIds: string[]
+    wordList: EditableWord[],
+    deletedIds: string[],
+    identity: SessionIdentity,
   ): Promise<'saved' | 'retry' | 'aborted'> => {
-    if (!session?.user) return 'aborted';
+    if (!session?.user || identity.userId !== session.user.id || authUserIdRef.current !== identity.userId) return 'aborted';
+    const creation = editingSessionId ? null : identity.prepare(wordList);
     setSaveNotice(null);
     let inserted: SavedImageWord[] = [];
     const creditedDate = getShanghaiDateString();
@@ -1254,7 +1257,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
 
       } else {
         // CREATE NEW SESSION
-        const { wordsData } = await saveSessionData(session.user.id, wordList.length, wordList);
+        const { wordsData } = await saveSessionData(session.user.id, creation!);
         appendImageGenDebug('save_session_create_mode', {
           inputWordCount: wordList.length,
           savedWordsCount: wordsData?.length || 0,
@@ -1268,10 +1271,11 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
       console.error("❌ Failed to save session to cloud:", e);
 
       // 💾 保存到本地备份（离线优先模式）
-      const sessionId = editingSessionId || crypto.randomUUID();
+      const sessionId = editingSessionId || creation!.session.id;
       const existingSession = sessions.find(item => item.id === sessionId);
-      const sessionData: InputSession = {
+      const sessionData: InputSession & { pendingCreate?: boolean } = creation?.session ?? {
         ...existingSession,
+        pendingCreate: false,
         id: sessionId,
         timestamp: Date.now(),
         wordCount: wordList.length,
@@ -1283,7 +1287,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
 
       // 准备单词数据（不包含 base64 图片，避免 localStorage 超限）
       const existingById = new Map(words.map(word => [word.id, word]));
-      const wordsData: WordEntry[] = wordList.map(w => {
+      const wordsData: WordEntry[] = creation?.words ?? wordList.map(w => {
         const existingWord = w.id ? existingById.get(w.id) : undefined;
         return {
           ...existingWord,
@@ -1315,7 +1319,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
       const savedLocally = await saveSessionToLocal(sessionData, wordsData, 'pending', session.user.id);
       if (authUserIdRef.current !== session.user.id) return 'aborted';
       if (!savedLocally) return 'retry';
-      creditAddedWords(wordList.filter(word => !word.id));
+      creditAddedWords(creation?.words ?? wordList.filter(word => !word.id));
 
       // 更新本地状态
       setSessions(prev => {
@@ -4319,7 +4323,7 @@ const InputMode: React.FC<{
   plannedFamily?: FamilyPlan | null,
   initialWords?: WordEntry[],
   currentLibrary: string, // The library tag of the session being edited (or 'Custom' for new sessions)
-  onComplete: (words: EditableWord[], deletedIds: string[]) => Promise<'saved' | 'retry' | 'aborted'>,
+  onComplete: (words: EditableWord[], deletedIds: string[], identity: SessionIdentity) => Promise<'saved' | 'retry' | 'aborted'>,
   onSaveFailure: () => void,
   onCancel: () => void,
   onDeleteWord?: (id: string) => Promise<void>,
@@ -4798,16 +4802,21 @@ const InputMode: React.FC<{
     }
   };
 
+  const saveIdentity = useRef<SessionIdentity | null>(null);
+  const saveInFlight = useRef(false);
   const handleSubmitSession = async () => {
-    if (isSaving) return;
+    if (isSaving || saveInFlight.current) return;
+    saveInFlight.current = true;
     setIsSaving(true);
     setSaveFailed(false);
     try {
-      const result = await onComplete(currentWords, deletedIds);
+      saveIdentity.current ??= createSessionIdentity(userId);
+      const result = await onComplete(currentWords, deletedIds, saveIdentity.current);
       if (result !== 'retry') return;
     } catch (error) {
       console.warn('[InputMode] Unable to save this session', error);
     } finally {
+      saveInFlight.current = false;
       setIsSaving(false);
     }
     setSaveFailed(true);
