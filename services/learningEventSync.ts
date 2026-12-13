@@ -1,4 +1,4 @@
-import { acknowledgeLearningReplay, readLearningJournal } from './learningRecordStore.ts';
+import { acknowledgeLearningReplay, pendingLearningEvents as pendingEvents } from './learningRecordStore.ts';
 import type { LearningStorage } from './learningRecordStore.ts';
 import { parseLearningReplay, projectLearningEvents, sameLearningEvent } from './learningReplay.ts';
 import type { LearningEvent, LearningPatch, LearningReplayWord } from './learningReplay.ts';
@@ -17,7 +17,6 @@ export interface LearningSyncResult {
   projections: Record<string, LearningPatch & { learning_revision: number }>;
   unavailableWordIds?: string[];
 }
-const pendingEvents = (userId: string, storage: LearningStorage) => Object.values(readLearningJournal(userId, storage).events).filter(item => item.pending).map(item => item.event);
 const validateReply = (reply: LearningReplayWord[], events: LearningEvent[]) => {
   const words = new Map(reply.map(word => [word.word_id, word]));
   for (const event of events) {
@@ -66,9 +65,9 @@ export async function syncLearningEvents(userId: string, transport: LearningSync
       if (response.committed) {
         if (response.revision !== replay.revision) throw new Error('云端确认的学习版本不匹配。');
         await assertAccount();
-        const before = new Set(pendingEvents(userId, storage).map(event => event.event_id));
+        const before = pendingEvents(userId, storage, replay.events);
         const projection = acknowledgeLearningReplay(userId, replay, storage);
-        synced += replay.events.filter(event => before.has(event.event_id)).length;
+        synced += before.length;
         projections[replay.word_id] = { ...projection, learning_revision: replay.revision };
         return;
       }

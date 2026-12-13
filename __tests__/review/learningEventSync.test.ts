@@ -47,20 +47,20 @@ function server() {
   return { transport, state, setUser: (id: string) => { user = id; }, appendCalls: () => appendCalls };
 }
 
-test('answers and rounds read the journal once and return the same progress as a reload', () => {
+test('answers and rounds read only the active page after the initial legacy check', () => {
   const storage = memory();
   let reads = 0;
   const counted = { ...storage, getItem: (key: string) => { reads++; return storage.getItem(key); } };
   const first = attempt(counted, 'one');
-  assert.equal(reads, 1);
+  assert.equal(reads, 2, 'cold open checks both the legacy key and the first page');
   assert.deepEqual([first], overlayLearningProgress('u', [word()], storage));
   const round = () => recordLearningRound('u', 'round', now + 1000,
     [{ wordId: 'a', status: 'correct', hintUsed: false, hadMistake: false }], [first], counted);
   const updated = round();
-  assert.equal(reads, 2);
+  assert.equal(reads, 3);
   assert.deepEqual(updated, overlayLearningProgress('u', [word()], storage));
   assert.deepEqual(round(), updated);
-  assert.equal(reads, 3);
+  assert.equal(reads, 4);
 });
 
 test('all offline answers survive reload and are replayed once, not just the final snapshot', async () => {

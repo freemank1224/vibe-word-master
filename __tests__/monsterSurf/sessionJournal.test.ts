@@ -21,7 +21,7 @@ function memory() {
   const storage: LearningStorage = {
     getItem: key => values.get(key) ?? null,
     setItem: (key, value) => {
-      if (failLearning && key.startsWith('vibe_learning_v1:')) throw new Error('Quota exceeded');
+      if (failLearning && key.startsWith('vibe_learning_')) throw new Error('Quota exceeded');
       values.set(key, value);
     },
   };
