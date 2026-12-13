@@ -379,11 +379,12 @@ export const Auth: React.FC<AuthProps> = ({ onForgotPassword }) => {
           onClick={handleWatchaLogin}
           className="mt-4 w-full py-4 bg-white/5 border border-white/10 text-white font-headline text-lg rounded-xl hover:bg-white/10 transition-all flex items-center justify-center gap-3"
         >
-          <img
-            src="https://watcha.tos-cn-beijing.volces.com/products/logo/1752064513_guan-cha-insights.png?x-tos-process=image/resize,w_72/format,webp"
-            alt={isZh ? '观猹' : 'Watcha'}
-            className="w-5 h-5 object-contain"
-          />
+          <span
+            aria-hidden="true"
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-amber-300 font-sans text-sm font-bold leading-none text-slate-950"
+          >
+            {isZh ? '观' : 'W'}
+          </span>
           {t.continueWithWatcha}
         </button>
 
