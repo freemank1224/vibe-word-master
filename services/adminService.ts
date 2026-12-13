@@ -8,14 +8,14 @@ import { WORD_LEARNING_CONFIG } from '../config/wordLearningConfig';
 
 export interface AdminStats {
   totalWords: number;
-  wordsWithImages: number;
-  imageCoverageRate: number;
-  wordsWithPronunciations: number;
-  pronunciationCoverageRate: number;
+  wordsWithImages: number | null;
+  imageCoverageRate: number | null;
+  wordsWithPronunciations: number | null;
+  pronunciationCoverageRate: number | null;
   totalUsers: number | null;
-  imageStorageBytes: number;
-  imageObjectCount: number;
-  averageImageBytes: number;
+  imageStorageBytes: number | null;
+  imageObjectCount: number | null;
+  averageImageBytes: number | null;
 }
 
 export interface ImageBackfillBatch {
@@ -75,48 +75,6 @@ export type GenerationStatus = 'idle' | 'running' | 'paused';
 class AdminService {
   private _status: GenerationStatus = 'idle';
   private _stopSignal = false;
-
-  private async _getPronunciationCoverageFallback(): Promise<Pick<AdminStats, 'totalWords' | 'wordsWithPronunciations' | 'pronunciationCoverageRate'>> {
-    const pageSize = 1000;
-    let page = 0;
-    let hasMore = true;
-    const readyWordKeys = new Set<string>();
-
-    while (hasMore) {
-      const from = page * pageSize;
-      const to = from + pageSize - 1;
-      const { data, error } = await supabase
-        .from('pronunciation_assets')
-        .select('normalized_word,language')
-        .eq('status', 'ready')
-        .range(from, to);
-
-      if (error) {
-        throw new Error(`Fallback pronunciation stats failed on page ${page}: ${error.message}`);
-      }
-
-      if (!data || data.length === 0) {
-        hasMore = false;
-        break;
-      }
-
-      for (const row of data as Array<{ normalized_word?: string | null; language?: string | null }>) {
-        const normalizedWord = (row.normalized_word || '').trim();
-        if (!normalizedWord) continue;
-        readyWordKeys.add(`${normalizedWord}::${(row.language || 'en').trim()}`);
-      }
-
-      hasMore = data.length === pageSize;
-      page += 1;
-    }
-
-    const readyCount = readyWordKeys.size;
-    return {
-      totalWords: readyCount,
-      wordsWithPronunciations: readyCount,
-      pronunciationCoverageRate: readyCount > 0 ? 100 : 0,
-    };
-  }
 
   /**
    * Invoke Edge Function with session-aware auth.
@@ -581,52 +539,22 @@ class AdminService {
   }
 
   async getStats(): Promise<AdminStats> {
-    try {
-      const data = await this._invokeFn('admin-console', { action: 'stats' });
-      const stats = data?.stats || {};
-
-      return {
-        totalWords: Number(stats.totalWords || 0),
-        wordsWithImages: Number(stats.wordsWithImages || 0),
-        imageCoverageRate: Number(stats.imageCoverageRate || 0),
-        wordsWithPronunciations: Number(stats.wordsWithPronunciations || 0),
-        pronunciationCoverageRate: Number(stats.pronunciationCoverageRate || 0),
-        totalUsers: typeof stats.totalUsers === 'number' ? stats.totalUsers : null,
-        imageStorageBytes: Number(stats.imageStorageBytes || 0),
-        imageObjectCount: Number(stats.imageObjectCount || 0),
-        averageImageBytes: Number(stats.averageImageBytes || 0),
-      };
-    } catch (error) {
-      console.warn('[adminService.getStats] global stats unavailable, using fallback:', error);
-
-      try {
-        const fallback = await this._getPronunciationCoverageFallback();
-        return {
-          totalWords: fallback.totalWords,
-          wordsWithImages: 0,
-          imageCoverageRate: 0,
-          wordsWithPronunciations: fallback.wordsWithPronunciations,
-          pronunciationCoverageRate: fallback.pronunciationCoverageRate,
-          totalUsers: null,
-          imageStorageBytes: 0,
-          imageObjectCount: 0,
-          averageImageBytes: 0,
-        };
-      } catch (fallbackError) {
-        console.warn('[adminService.getStats] fallback stats failed:', fallbackError);
-        return {
-          totalWords: 0,
-          wordsWithImages: 0,
-          imageCoverageRate: 0,
-          wordsWithPronunciations: 0,
-          pronunciationCoverageRate: 0,
-          totalUsers: null,
-          imageStorageBytes: 0,
-          imageObjectCount: 0,
-          averageImageBytes: 0,
-        };
-      }
-    }
+    const { stats } = await this._invokeFn('admin-console', { action: 'stats' });
+    if (!Number.isFinite(stats?.totalWords)) throw new Error('Incomplete word statistics');
+    // Missing measurements are unknown. The count of available audio clips
+    // cannot be used as the denominator of global coverage.
+    const metric = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : null;
+    return {
+      totalWords: stats.totalWords,
+      wordsWithImages: metric(stats.wordsWithImages),
+      imageCoverageRate: metric(stats.imageCoverageRate),
+      wordsWithPronunciations: metric(stats.wordsWithPronunciations),
+      pronunciationCoverageRate: metric(stats.pronunciationCoverageRate),
+      totalUsers: metric(stats.totalUsers),
+      imageStorageBytes: metric(stats.imageStorageBytes),
+      imageObjectCount: metric(stats.imageObjectCount),
+      averageImageBytes: metric(stats.averageImageBytes),
+    };
   }
 
   async getRegistrationStats(days: RegistrationPeriod, signal: AbortSignal): Promise<RegistrationStats> {

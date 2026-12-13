@@ -171,6 +171,9 @@ export const AdminConsole: React.FC<{ onClose: () => void, onDataChange?: () => 
   const [logs, setLogs] = useState<string[]>([]);
   const [stats, setStats] = useState<AdminStats | null>(null);
   
+  const statsRequest = useRef(0);
+  const [statsLoading, setStatsLoading] = useState(false);
+  const [statsFailed, setStatsFailed] = useState(false);
   const logEndRef = useRef<HTMLDivElement>(null);
 
   const addLog = (msg: string) => {
@@ -182,8 +185,17 @@ export const AdminConsole: React.FC<{ onClose: () => void, onDataChange?: () => 
   }, [logs]);
 
   const loadStats = useCallback(async () => {
-    const s = await adminService.getStats();
-    setStats(s);
+    const request = ++statsRequest.current;
+    setStatsLoading(true);
+    setStatsFailed(false);
+    try {
+      const next = await adminService.getStats();
+      if (request === statsRequest.current) setStats(next);
+    } catch {
+      if (request === statsRequest.current) setStatsFailed(true);
+    } finally {
+      if (request === statsRequest.current) setStatsLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -251,18 +263,29 @@ export const AdminConsole: React.FC<{ onClose: () => void, onDataChange?: () => 
         {activeTab === 'dashboard' && (
           <>
             <ImageBackfillPanel onSettled={loadStats} />
+            {(statsLoading || statsFailed || (stats && Object.values(stats).includes(null))) && (
+              <div role="status" style={{ marginBottom: 12, fontSize: 13 }}>
+                {statsLoading ? (isZh ? '正在更新统计…' : 'Updating statistics…')
+                  : statsFailed ? (isZh ? '统计更新失败。' : 'Statistics refresh failed.')
+                    : (isZh ? '部分统计暂不可用，已标为 —。' : 'Unavailable metrics are shown as —.')}
+                {statsFailed && stats && (isZh ? '当前显示上次结果。' : ' Showing previous results.')}
+                {!statsLoading && <button style={{ ...BUTTON_STYLE, marginLeft: 10 }} onClick={loadStats}>
+                  {isZh ? '重试' : 'Retry'}
+                </button>}
+              </div>
+            )}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '20px' }}>
               <div style={{ background: '#252525', padding: '10px', borderRadius: '8px' }}>
                 <div style={{ fontSize: '12px', color: '#888' }}><HoverTranslationText text="Active Unique Words" translation="活跃去重总词库" /></div>
-                <div style={{ fontSize: '24px' }}>{stats?.totalWords || 0}</div>
+                <div style={{ fontSize: '24px' }}>{stats?.totalWords ?? '—'}</div>
               </div>
               <div style={{ background: '#252525', padding: '10px', borderRadius: '8px' }}>
                 <div style={{ fontSize: '12px', color: '#888' }}><HoverTranslationText text="Image Coverage" translation="图像覆盖率（基于活跃去重词库）" /></div>
-                <div style={{ fontSize: '24px' }}>{stats?.imageCoverageRate.toFixed(1)}% <span style={{fontSize: '12px'}}>({stats?.wordsWithImages || 0} imgs)</span></div>
+                <div style={{ fontSize: '24px' }}>{stats?.imageCoverageRate == null ? '—' : <>{stats.imageCoverageRate.toFixed(1)}% <span style={{fontSize: '12px'}}>({stats.wordsWithImages ?? '—'} imgs)</span></>}</div>
               </div>
               <div style={{ background: '#252525', padding: '10px', borderRadius: '8px' }}>
                 <div style={{ fontSize: '12px', color: '#888' }}><HoverTranslationText text="Audio Coverage" translation="语音覆盖率（基于活跃去重词库）" /></div>
-                <div style={{ fontSize: '24px' }}>{stats?.pronunciationCoverageRate.toFixed(1)}% <span style={{fontSize: '12px'}}>({stats?.wordsWithPronunciations || 0} audios)</span></div>
+                <div style={{ fontSize: '24px' }}>{stats?.pronunciationCoverageRate == null ? '—' : <>{stats.pronunciationCoverageRate.toFixed(1)}% <span style={{fontSize: '12px'}}>({stats.wordsWithPronunciations ?? '—'} audios)</span></>}</div>
               </div>
               <div style={{ background: '#252525', padding: '10px', borderRadius: '8px' }}>
                 <div style={{ fontSize: '12px', color: '#888' }}><HoverTranslationText text="Registered Users" translation="注册总人数" /></div>
@@ -270,9 +293,10 @@ export const AdminConsole: React.FC<{ onClose: () => void, onDataChange?: () => 
               </div>
               <div style={{ background: '#252525', padding: '10px', borderRadius: '8px' }}>
                 <div style={{ fontSize: '12px', color: '#888' }}><HoverTranslationText text="Image Storage" translation="图片存储占用（vocab-images 存储桶实际占用）" /></div>
-                <div style={{ fontSize: '24px' }}>{formatBytes(stats?.imageStorageBytes || 0)}</div>
+                <div style={{ fontSize: '24px' }}>{stats?.imageStorageBytes == null ? '—' : formatBytes(stats.imageStorageBytes)}</div>
                 <div style={{ fontSize: '12px', color: '#9a9a9a', marginTop: '4px' }}>
-                  {stats?.imageObjectCount || 0} files · avg {formatBytes(stats?.averageImageBytes || 0)}
+                  {stats?.imageObjectCount != null && stats.averageImageBytes != null &&
+                    <>{stats.imageObjectCount} files · avg {formatBytes(stats.averageImageBytes)}</>}
                 </div>
               </div>
             </div>
