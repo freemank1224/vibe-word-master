@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createVocaRuntime } from '../../vendor/tiny-voca/index.ts';
 import {
+  discardLocalTtsUrl,
   isLocalTtsSupportedLang,
   synthesizeLocalWav,
   synthesizeLocalTts,
@@ -77,10 +78,31 @@ test('blank input is refused', async () => {
   assert.equal(await synthesizeLocalWav('   '), null);
 });
 
-test('unpronounceable input fails gracefully and is not re-attempted', async () => {
+test('unpronounceable input fails gracefully on each attempt', async () => {
   __resetLocalTtsForTests();
   assert.equal(await synthesizeLocalWav('♪♫'), null);
-  assert.equal(await synthesizeLocalWav('♪♫'), null, 'second attempt short-circuits');
+  assert.equal(await synthesizeLocalWav('♪♫'), null);
+});
+
+test('a transient synthesis error does not blacklist the word on retry', async () => {
+  __resetLocalTtsForTests();
+  let attempts = 0;
+  __setRuntimeLoaderForTests(async () => ({
+    ...runtime,
+    synthesize(ids, stress, options) {
+      if (++attempts === 1) throw new Error('temporary synthesis failure');
+      return runtime.synthesize(ids, stress, options);
+    },
+  }));
+  try {
+    assert.equal(await synthesizeLocalWav('bank'), null);
+    const [first, second] = await Promise.all([synthesizeLocalWav('bank'), synthesizeLocalWav('BANK')]);
+    assert.ok(first && first.size > 1000);
+    assert.equal(first, second);
+    assert.equal(attempts, 2);
+  } finally {
+    __setRuntimeLoaderForTests(async () => runtime);
+  }
 });
 
 test('synthesizeLocalTts returns a session-only blob URL', async () => {
@@ -90,6 +112,22 @@ test('synthesizeLocalTts returns a session-only blob URL', async () => {
   assert.match(url!, /^blob:/);
   const again = await synthesizeLocalTts('ocean');
   assert.equal(again, url, 'session playback reuses the warmed URL');
+});
+
+test('discarding failed playback only releases the matching word and current recording', async t => {
+  __resetLocalTtsForTests();
+  const revoke = t.mock.method(URL, 'revokeObjectURL', () => {});
+  const original = await synthesizeLocalTts('river');
+  assert.ok(original);
+  discardLocalTtsUrl('ocean', original);
+  discardLocalTtsUrl('river', 'blob:unrelated');
+  assert.equal(await synthesizeLocalTts('river'), original);
+  discardLocalTtsUrl(' RIVER ', original);
+  const fresh = await synthesizeLocalTts('river');
+  assert.ok(fresh && fresh !== original);
+  discardLocalTtsUrl('river', original);
+  assert.equal(await synthesizeLocalTts('river'), fresh);
+  assert.deepEqual(revoke.mock.calls.map(call => call.arguments[0]), [original]);
 });
 
 test('concurrent requests share synthesis and eviction releases the object URL', async t => {

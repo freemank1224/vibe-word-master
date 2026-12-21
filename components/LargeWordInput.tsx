@@ -194,6 +194,18 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
             aria-invalid={ariaInvalid}
             type="text"
             value={value}
+            onBlur={event => {
+              if (!manageFocus || !(event.relatedTarget instanceof Element) || !event.relatedTarget.closest('dialog')) return;
+              // Chromium can restore focus without an editable caret after a
+              // native reward dialog closes, silently dropping typed letters.
+              const field = event.currentTarget;
+              const { value: before, selectionStart, selectionEnd, selectionDirection } = field;
+              field.addEventListener('focus', () => queueMicrotask(() => {
+                if (document.activeElement !== field || field.readOnly || composing.current) return;
+                if (field.value === before) field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+                else field.setSelectionRange(field.value.length, field.value.length);
+              }), { once: true });
+            }}
             onChange={(e) => {
               if (embedded) setSelectionPosition(e.target.selectionStart);
               onChange(e.target.value);

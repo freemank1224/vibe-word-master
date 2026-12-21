@@ -1,3 +1,4 @@
+import { recordingKeyStem, resolveRecordingUrl } from './recordingPath.ts';
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -59,8 +60,7 @@ const markJobDone = async (assetId: string) => {
 };
 
 const buildStoragePath = (normalizedWord: string): string => {
-  const escaped = encodeURIComponent(normalizedWord);
-  return `en/${escaped}_${minimaxVoiceId}_${ttsSampleRate}_${ttsBitrate}.${ttsFormat}`;
+  return `en/${recordingKeyStem(normalizedWord)}_${minimaxVoiceId}_${ttsSampleRate}_${ttsBitrate}.${ttsFormat}`;
 };
 
 type UniquenessMode = 'strict' | 'relaxed';
@@ -127,7 +127,8 @@ serve(async (req) => {
 
     if (existingAsset?.public_url) {
       const unavailable = () => new Response('Recording temporarily unavailable', { status: 503, headers: corsHeaders });
-      const cachedResponse = await fetch(existingAsset.public_url, { signal: AbortSignal.timeout(8000) })
+      const recordingUrl = resolveRecordingUrl(existingAsset.public_url, normalizedWord, supabaseUrl);
+      const cachedResponse = await fetch(recordingUrl, { signal: AbortSignal.timeout(8000) })
         .catch(() => null);
       if (!cachedResponse) return unavailable();
 
@@ -154,6 +155,14 @@ serve(async (req) => {
         await cachedResponse.body?.cancel();
       }
       if (!missing) return unavailable();
+    }
+
+    // Allow verification of stored audio without calling a paid model or
+    // writing to Storage, assets or jobs, even if the object just disappeared.
+    if (requestUrl.searchParams.get('cache_only') === '1') {
+      return new Response('Recording not found', {
+        status: 404, headers: { ...corsHeaders, 'Cache-Control': 'no-store' }
+      });
     }
 
     if (!minimaxApiKey) {

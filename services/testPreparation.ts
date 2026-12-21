@@ -6,6 +6,21 @@ const hasDefinition = (value?: string | null) => !!normalizeChineseMeaning(value
 
 type MeaningSelection = Pick<WordEntry, 'definition_cn' | 'selected_meaning_key' | 'meaning_options'>;
 
+/** Keep a random draw stable across background updates and pick up refreshed word data. */
+export function randomTestQueue(current: readonly WordEntry[], pool: readonly WordEntry[], count: number): WordEntry[] {
+  if (current.length === count) {
+    const latest = new Map(pool.map(word => [word.id, word]));
+    if (current.every(word => latest.has(word.id))) return current.map(word => latest.get(word.id)!);
+  }
+  return [...pool].sort(() => Math.random() - 0.5).slice(0, count);
+}
+
+/** The preload depends on the selected recordings, independent of order, images and meanings. */
+export function testAudioSignature(queue: readonly WordEntry[]): string {
+  return JSON.stringify([...queue].sort((a, b) => a.id.localeCompare(b.id))
+    .map(word => [word.id, word.text, word.language || 'en', word.audio_url || null]));
+}
+
 /** Use the parent's newest saved meaning while keeping the active test queue stable. */
 export function latestTestWordMeaning(word: WordEntry, latestWords: readonly WordEntry[]): WordEntry {
   return latestWords.find(candidate => candidate.id === word.id) || word;

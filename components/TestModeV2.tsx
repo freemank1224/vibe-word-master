@@ -19,7 +19,7 @@ import { useLanguage } from '../contexts/LanguageContext';
 import { chineseWordMeaning, wordMeaningForLanguage } from '../utils/wordMeaningLocale';
 import { normalizeChineseMeaning } from '../utils/chineseMeaning';
 import { useT } from '../hooks/useT';
-import { forEachWithConcurrency, latestTestWordMeaning, preloadHintImage } from '../services/testPreparation';
+import { forEachWithConcurrency, latestTestWordMeaning, preloadHintImage, randomTestQueue, testAudioSignature } from '../services/testPreparation';
 import { WORD_LEARNING_CONFIG } from '../config/wordLearningConfig';
 import type { LearningResult } from '../services/learningRecordStore';
 
@@ -301,20 +301,21 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   
   const [isFinished, setIsFinished] = useState(false);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
+  const [failedPlaybackId, setFailedPlaybackId] = useState<string | null>(null);
+  const playbackSequence = useRef(0);
+  const waitingForFirstPlayback = useRef(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [showConfetti, setShowConfetti] = useState(false);
   const [confettiConfig, setConfettiConfig] = useState<{title?: string, subtitle?: string, variant?: 'green' | 'blue' | 'purple', showParticles?: boolean}>({});
   const [streak, setStreak] = useState(0);
-  const [isOptimizing, setIsOptimizing] = useState(false);
   const [notification, setNotification] = useState<{word: string, type: 'info' | 'error' | 'success'} | null>(null);
 
   // Loading States & Refs
-  const [loadingProgress, setLoadingProgress] = useState({ current: 0, total: 0 });
   const [isResourcesLoaded, setIsResourcesLoaded] = useState(false);
   const [isRetryingAudio, setIsRetryingAudio] = useState(false);
   const [missingResources, setMissingResources] = useState<{images: number, audio: number}>({ images: 0, audio: 0 });
   const resourceCacheRef = useRef<Map<string, HTMLAudioElement>>(new Map());
-  // word.id set of words whose pronunciation failed to preload (drives strict START gate + retry)
+  // Never include failed recordings in a listening test. Retry only the missing words.
   const failedAudioRef = useRef<Set<string>>(new Set());
   const preparationRef = useRef<AbortController | null>(null);
   // Per-resource preload progress for the detailed Loading bar (audio X/Y · images X/Y)
@@ -332,13 +333,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   const queueRef = useRef<WordEntry[]>(queue);
   queueRef.current = queue;
 
-  // Content signature of the selected word set. This is what the preload effect
-  // depends on instead of `queue`: it only changes when the actual selection
-  // changes, never when the array merely gets a new reference with the same ids.
-  const queueSignature = useMemo(
-    () => queue.map((w) => w.id).slice().sort().join('|'),
-    [queue]
-  );
+  const queueSignature = useMemo(() => testAudioSignature(queue), [queue]);
 
   // Lifecycle
   useEffect(() => {
@@ -369,47 +364,17 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     }
   }, [showConfetti]);
 
-  useEffect(() => {
-    // Regenerate queue when coverage is confirmed or updated, but only before starting
+  React.useLayoutEffect(() => {
+    // Update the queue and close the start gate before a stale recording can be used.
+    // Once the test starts, the selected questions stay fixed for the entire round.
     if (isStarted || !isSelectionConfirmed) return;
+    const current = queueRef.current;
+    const next = smartPlan?.words ?? randomTestQueue(current, availablePool, targetCount);
+    if (next.length === current.length && next.every((word, index) => word === current[index])) return;
 
-    const generateQueue = () => {
-        setIsOptimizing(true);
-
-        let newQueue: WordEntry[];
-        if (smartPlan) {
-            console.log('🧠 [TestMode] Using Smart Selection (adaptive algorithm)...');
-            newQueue = smartPlan.words;
-        } else {
-            // Random Selection: Shuffle and pick from available pool
-            console.log('🎲 [TestMode] Using Random Selection...');
-            const shuffled = [...availablePool].sort(() => Math.random() - 0.5);
-            newQueue = shuffled.slice(0, Math.min(targetCount, shuffled.length));
-        }
-
-        console.log(`✓ Selected ${newQueue.length} words from ${availablePool.length} checked words (${coverage}% coverage)`);
-
-        // Smart can reorder the same words as their learning state changes.
-        // Resource preloading still uses the separate, order-independent signature.
-        const currentIds = queueRef.current.map(word => word.id);
-        const newIds = newQueue.map(word => word.id);
-        if (!smartPlan) {
-            currentIds.sort();
-            newIds.sort();
-        }
-        if (newIds.length === currentIds.length && newIds.every((id, index) => id === currentIds[index])) {
-            setIsOptimizing(false);
-            return;
-        }
-
-        const currentIdSet = new Set(currentIds);
-        if (newIds.length !== currentIds.length || newIds.some(id => !currentIdSet.has(id))) setIsResourcesLoaded(false);
-        setQueue(newQueue);
-        setIsOptimizing(false);
-    };
-
-    generateQueue();
-  }, [availablePool, coverage, isStarted, isSelectionConfirmed, smartPlan, targetCount]);
+    if (testAudioSignature(next) !== queueSignature) setIsResourcesLoaded(false);
+    setQueue(next);
+  }, [availablePool, isStarted, isSelectionConfirmed, smartPlan, targetCount, queueSignature]);
 
   useEffect(() => {
     // Cleanup audio on unmount
@@ -425,7 +390,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                 }
             } catch (e) {}
         }
-        window.speechSynthesis.cancel();
+        window.speechSynthesis?.cancel();
         clearAudioCache(); // Clear pronunciation service cache
     };
   }, []);
@@ -435,23 +400,20 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   // Reads from queueRef (always fresh) and has no reactive deps, so this callback
   // keeps a stable identity forever — which lets the preload effect depend on it
   // without re-firing on queue reference churn.
-  const retryFailedAudio = useCallback(async (rounds: number = 1): Promise<void> => {
+  const retryFailedAudio = useCallback(async (): Promise<void> => {
     const controller = preparationRef.current;
     const isCurrent = () => isMountedRef.current && !!controller && !controller.signal.aborted
       && preparationRef.current === controller;
     if (!isCurrent() || failedAudioRef.current.size === 0) return;
     setIsRetryingAudio(true);
     try {
-      for (let round = 0; round < rounds && isCurrent(); round++) {
-        const failedWords = queueRef.current.filter(word => failedAudioRef.current.has(word.id));
-        await forEachWithConcurrency(failedWords, 4, controller!.signal, async word => {
-          const ok = await preloadWordAudio(word.text, word.language || 'en', 12000, word.audio_url);
-          if (isCurrent() && ok && failedAudioRef.current.delete(word.id)) {
-            setResourceProgress(progress => ({ ...progress, audioReady: progress.audioReady + 1 }));
-          }
-        });
-        if (!isCurrent() || failedAudioRef.current.size === 0) break;
-      }
+      const failedWords = queueRef.current.filter(word => failedAudioRef.current.has(word.id));
+      await forEachWithConcurrency(failedWords, 4, controller!.signal, async word => {
+        const ok = await preloadWordAudio(word.text, word.language || 'en', 12000, word.audio_url);
+        if (isCurrent() && ok && failedAudioRef.current.delete(word.id)) {
+          setResourceProgress(progress => ({ ...progress, audioReady: progress.audioReady + 1 }));
+        }
+      });
     } finally {
       if (isCurrent()) {
         setIsRetryingAudio(false);
@@ -462,7 +424,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
 
   useEffect(() => {
     const snapshot = queueRef.current;
-    if (snapshot.length === 0) return;
+    if (isStarted || snapshot.length === 0) return;
     const controller = new AbortController();
     preparationRef.current = controller;
     const isCurrent = () => isMountedRef.current && !controller.signal.aborted
@@ -471,12 +433,10 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     setIsResourcesLoaded(false);
     setIsRetryingAudio(false);
     failedAudioRef.current = new Set();
-    setLoadingProgress({ current: 0, total: snapshot.length });
     setMissingResources({ images: 0, audio: 0 });
     setResourceProgress({ audioReady: 0, audioTotal: snapshot.length, imagesReady: 0,
       imagesTotal: snapshot.filter(word => word.image_url).length });
 
-    let completedAudio = 0;
     const loadAudio = async () => {
       await forEachWithConcurrency(snapshot, 4, controller.signal, async word => {
         let ready = false;
@@ -485,10 +445,8 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
         if (!isCurrent()) return;
         if (ready) setResourceProgress(progress => ({ ...progress, audioReady: progress.audioReady + 1 }));
         else failedAudioRef.current.add(word.id);
-        completedAudio++;
-        setLoadingProgress({ current: completedAudio, total: snapshot.length });
       });
-      if (isCurrent() && failedAudioRef.current.size > 0) await retryFailedAudio(2);
+      if (isCurrent() && failedAudioRef.current.size > 0) await retryFailedAudio();
       if (isCurrent()) {
         setMissingResources(previous => ({ ...previous, audio: failedAudioRef.current.size }));
         setIsResourcesLoaded(true);
@@ -543,6 +501,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     }, [currentWordStartTime, feedback, isFinished, isRevealed, isStarted, phase, sessionStartTime]);
 
     const resetWordTimingState = useCallback((nextStartTime?: number) => {
+        waitingForFirstPlayback.current = !nextStartTime;
         setCurrentWordStartTime(nextStartTime ?? 0);
         setCurrentWordElapsedMs(0);
         setLastCompletedWordDurationMs(null);
@@ -672,6 +631,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     }, [finalizeSession, reviewIndex, reviewQueue.length, resetReviewState]);
 
   const stopAudio = useCallback(() => {
+    playbackSequence.current++;
     // 1. Stop all cached audio elements to prevent overlaps during transitions
     resourceCacheRef.current.forEach(audio => {
         try {
@@ -696,7 +656,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     }
 
     // 3. Stop System TTS and new pronunciation service
-    window.speechSynthesis.cancel();
+    window.speechSynthesis?.cancel();
     stopPronunciationAudio(); // Stop new pronunciation service audio
     setIsPlayingAudio(false);
   }, []);
@@ -743,39 +703,29 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     }
   }, [isStarted, stopAudio]);
 
-    const playAudio = useCallback(async (word: WordEntry, options?: { startTimingAfterPlayback?: boolean }) => {
+  const playAudio = useCallback(async (word: WordEntry) => {
     if (!isMountedRef.current) return;
-    
-    // 1. Mark this word as the intended target for audio
-    activeWordIdRef.current = word.id;
-    
-    // Stop any previous audio
     stopAudio();
+    const sequence = playbackSequence.current;
+    activeWordIdRef.current = word.id;
     setIsPlayingAudio(true);
-    
+    setFailedPlaybackId(null);
+    let success = false;
     try {
-        // Double check before playing
-        if (activeWordIdRef.current !== word.id) return;
-
-        // Play via pronunciationService (remote Minimax audio primary; Web Speech is last-resort
-        // fallback only). Audio is preloaded during Loading → this is a zero-network cache hit.
-        const success = await playWordAudioService(word.text, word.language || 'en', word.audio_url);
-        
-        if (!success) {
-            console.warn("Pronunciation playback failed for:", word.text);
-        }
-        
-    } catch (e) {
-        console.error("Audio playback error", e);
-    } finally {
-        // Only reset if we are still the active word
-        if (activeWordIdRef.current === word.id && isMountedRef.current) {
-            setIsPlayingAudio(false);
-
-            if (options?.startTimingAfterPlayback && phase === 'TESTING' && currentWord?.id === word.id && !isRevealed) {
-                beginWordTiming();
-            }
-        }
+      success = await playWordAudioService(word.text, word.language || 'en', word.audio_url);
+    } catch (error) {
+      console.warn('Pronunciation playback failed', error);
+    }
+    // A cancelled attempt can resolve after the user has already clicked replay.
+    if (!isMountedRef.current || playbackSequence.current !== sequence || activeWordIdRef.current !== word.id) return;
+    setIsPlayingAudio(false);
+    if (!success) {
+      setFailedPlaybackId(word.id);
+      return;
+    }
+    if (waitingForFirstPlayback.current && phase === 'TESTING' && currentWord?.id === word.id && !isRevealed) {
+      waitingForFirstPlayback.current = false;
+      beginWordTiming();
     }
   }, [beginWordTiming, currentWord?.id, isRevealed, phase, stopAudio]);
 
@@ -795,11 +745,13 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
         
         // Sync active ID immediately
         activeWordIdRef.current = currentWord.id;
+        setFailedPlaybackId(null);
         
         // Small delay to ensure UI transition is smooth
+        const sequence = playbackSequence.current;
         const t = setTimeout(() => {
-            if (activeWordIdRef.current === currentWord.id && isMountedRef.current) {
-                playAudio(currentWord, { startTimingAfterPlayback: true });
+            if (playbackSequence.current === sequence && activeWordIdRef.current === currentWord.id && isMountedRef.current) {
+                void playAudio(currentWord);
             }
         }, 300);
         return () => clearTimeout(t);
@@ -1327,8 +1279,28 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   }
 
   if (!isStarted) {
-    const canPrepareOrStart = availablePool.length > 0 && (!isSelectionConfirmed
-        || (queueMatchesPlan && isResourcesLoaded && !isOptimizing && !isRetryingAudio && missingResources.audio === 0));
+    const canStart = queueMatchesPlan && isResourcesLoaded && !isRetryingAudio;
+    const readyCount = resourceProgress.audioReady;
+    const percent = readyCount / Math.max(resourceProgress.audioTotal, 1) * 100;
+    const canPrepareOrStart = availablePool.length > 0 && (!isSelectionConfirmed || (canStart && readyCount > 0));
+    const startTest = () => {
+      if (!canStart || readyCount + failedAudioRef.current.size !== queue.length) return;
+      if (missingResources.audio > 0) {
+        const ready = queue.filter(word => !failedAudioRef.current.has(word.id));
+        if (!ready.length || ready.length !== readyCount) return;
+        setQueue(ready);
+      }
+      setIsStarted(true);
+      roundIdRef.current = crypto.randomUUID();
+      completedAtRef.current = null;
+      savedCompletionAttemptRef.current = null;
+      setCompletionSaveError(false);
+      attemptTimesRef.current.clear();
+      recordedAttemptsRef.current.clear();
+      setSessionStartTime(Date.now());
+      setCompletedSessionTimeMs(0);
+      resetWordTimingState();
+    };
     return (
         <div className="fixed top-16 inset-x-0 bottom-0 bg-[#0a0a0a] flex flex-col overflow-y-auto px-6 py-5 z-50 text-white">
             {isSyncing && <SyncOverlay showForceExit={showForceExit} onForceExit={onCancel} />}
@@ -1378,33 +1350,27 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                 <div className="mb-5 w-full max-w-xs mx-auto">
                     <div className="h-1.5 w-full bg-gray-800 rounded-full overflow-hidden mb-2">
                          <div 
-                            className={`h-full transition-all duration-300 ${!isSelectionConfirmed ? 'bg-gray-700' : (isResourcesLoaded && !isOptimizing) ? 'bg-green-500' : 'bg-blue-500'}`}
-                            style={{ width: `${!isSelectionConfirmed ? 0 : (isOptimizing ? 100 : (loadingProgress.current / Math.max(loadingProgress.total, 1)) * 100)}%` }}
+                            className={`h-full transition-all duration-300 ${!canStart ? 'bg-blue-500' : missingResources.audio ? 'bg-amber-400' : 'bg-green-500'}`}
+                            style={{ width: `${percent}%` }}
                          />
                     </div>
-                    <div className="flex justify-between text-xs font-mono text-gray-500">
+                    <div className="flex justify-between text-xs font-mono text-gray-500" role="status">
                       <span>
                         {!isSelectionConfirmed
-                            ? (isZh ? '等待准备' : 'IDLE')
-                            : isOptimizing
-                                ? (isZh ? '正在优化选词…' : 'OPTIMIZING NEURAL PATHWAYS...')
-                                : isRetryingAudio
-                                    ? (isZh ? '正在重试发音…' : 'RETRYING AUDIO...')
-                                    : isResourcesLoaded
-                                        ? (missingResources.audio > 0 ? (isZh ? `发音加载失败（${missingResources.audio}）` : `AUDIO FAILED (${missingResources.audio})`) : (isZh ? '准备就绪' : 'READY'))
-                                        : (isZh ? '正在加载资源…' : 'LOADING RESOURCES...')}
+                          ? (isZh ? '等待准备' : 'IDLE')
+                          : isRetryingAudio
+                            ? (isZh ? '正在重试发音…' : 'RETRYING AUDIO...')
+                            : !isResourcesLoaded
+                              ? (isZh ? '正在加载资源…' : 'LOADING RESOURCES...')
+                              : missingResources.audio > 0
+                                ? (isZh ? `发音已就绪 ${readyCount}/${queue.length}` : `AUDIO READY ${readyCount}/${queue.length}`)
+                                : (isZh ? '准备就绪' : 'READY')}
                       </span>
-                      <span>
-                        {!isSelectionConfirmed 
-                            ? '0%' 
-                            : isOptimizing 
-                                ? 'AI' 
-                                : Math.round((loadingProgress.current / Math.max(loadingProgress.total, 1)) * 100) + '%'}
-                      </span>
+                      <span>{Math.floor(percent)}%</span>
                     </div>
 
                     {/* Real-time per-resource detail: AUDIO X/Y · IMAGES X/Y */}
-                    {isSelectionConfirmed && !isOptimizing && (!isResourcesLoaded || isRetryingAudio) && (
+                    {isSelectionConfirmed && (!isResourcesLoaded || isRetryingAudio) && (
                         <div className="mt-2 flex flex-col gap-1.5 text-[10px] font-mono">
                             <div>
                                 <div className="flex justify-between text-gray-400 mb-0.5">
@@ -1429,12 +1395,12 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                         </div>
                     )}
 
-                    {isResourcesLoaded && !isOptimizing && missingResources.audio === 0
+                    {isResourcesLoaded && missingResources.audio === 0
                         && resourceProgress.imagesReady + missingResources.images < resourceProgress.imagesTotal && (
                         <p className="mt-2 text-[10px] text-gray-400"><HoverTranslationText text="Audio is ready. You can start while image hints load in the background." translation="发音已就绪，可以开始；图片提示仍在后台加载。" /></p>
                     )}
 
-                    {isResourcesLoaded && !isOptimizing && missingResources.images > 0 && (
+                    {isResourcesLoaded && missingResources.images > 0 && (
                         <div className="mt-2 p-3 bg-yellow-500/10 border border-yellow-500/20 rounded-lg flex gap-3 text-left animate-in fade-in slide-in-from-bottom-2">
                              <svg className="w-5 h-5 text-yellow-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
                              <div>
@@ -1446,19 +1412,19 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                         </div>
                     )}
 
-                    {isResourcesLoaded && !isOptimizing && !isRetryingAudio && missingResources.audio > 0 && (
+                    {isResourcesLoaded && !isRetryingAudio && missingResources.audio > 0 && (
                         <div className="mt-2 p-3 bg-red-500/10 border border-red-500/20 rounded-lg flex flex-col gap-2 text-left animate-in fade-in slide-in-from-bottom-2">
                              <div className="flex gap-3">
                                  <svg className="w-5 h-5 text-red-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
                                  <div>
                                      <p className="text-xs text-red-200 font-bold mb-0.5"><HoverTranslationText text="Audio Not Ready" translation="发音尚未就绪" /></p>
-                                     <p className="text-[10px] text-red-400/80 leading-relaxed">
-                                         {missingResources.audio} <HoverTranslationText text="pronunciation(s) failed to preload. START is locked to avoid silent words mid-test. Retry or check your connection." translation="个发音未能加载，暂时无法开始。请重试或检查网络连接。" />
+                                     <p className="text-xs text-red-200 leading-relaxed">
+                                         {missingResources.audio} <HoverTranslationText text="recording(s) unavailable. Retry to include them. Untested words do not count toward your score." translation="个发音暂时不可用。可重试加载。未测的词不计分，也不会记错。" />
                                      </p>
                                  </div>
                              </div>
                              <button
-                                 onClick={() => retryFailedAudio(1)}
+                                 onClick={() => void retryFailedAudio()}
                                  className="self-start px-3 py-1.5 bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-200 rounded-lg text-xs font-mono transition-colors"
                              >
                                  <HoverTranslationText text="↻ RETRY AUDIO" translation="↻ 重试发音" />
@@ -1469,23 +1435,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
 
                 <div className="flex flex-col gap-2">
                     <button 
-                        onClick={() => {
-                            if (!isSelectionConfirmed) {
-                                confirmCoverage();
-                            } else {
-                                const now = Date.now();
-                                setIsStarted(true);
-                                roundIdRef.current = crypto.randomUUID();
-                                completedAtRef.current = null;
-                                savedCompletionAttemptRef.current = null;
-                                setCompletionSaveError(false);
-                                attemptTimesRef.current.clear();
-                                recordedAttemptsRef.current.clear();
-                                setSessionStartTime(now);
-                                setCompletedSessionTimeMs(0);
-                                resetWordTimingState();
-                            }
-                        }}
+                        onClick={() => isSelectionConfirmed ? startTest() : confirmCoverage()}
                         disabled={!canPrepareOrStart}
                         className={`w-full px-8 py-3 text-black rounded-2xl font-headline text-xl transition-all transform duration-300
                             ${canPrepareOrStart
@@ -1494,13 +1444,15 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                     >
                         {!isSelectionConfirmed
                             ? (isZh ? '准备测验' : 'PREPARE NEURAL LINK')
-                            : isOptimizing
-                                ? (isZh ? '正在分析学习记录…' : 'ANALYZING BRAINWAVES...')
-                                : isRetryingAudio
-                                    ? (isZh ? '正在重试发音…' : 'RETRYING AUDIO...')
-                                    : isResourcesLoaded
-                                        ? (missingResources.audio > 0 ? (isZh ? '发音尚未就绪' : 'AUDIO INCOMPLETE') : (missingResources.images > 0 ? (isZh ? '仍然开始' : 'START ANYWAY') : (isZh ? '开始测验' : 'START SESSION')))
-                                        : 'SYNCING...'}
+                            : isRetryingAudio
+                                ? (isZh ? '正在重试发音…' : 'RETRYING AUDIO...')
+                                : !isResourcesLoaded
+                                    ? (isZh ? '正在加载发音…' : 'SYNCING...')
+                                    : !readyCount
+                                        ? (isZh ? '发音尚未就绪' : 'AUDIO INCOMPLETE')
+                                        : missingResources.audio
+                                            ? (isZh ? `先测已就绪的 ${readyCount} 个词` : `Test ${readyCount} ready words only`)
+                                            : (isZh ? '开始测验' : 'START SESSION')}
                     </button>
                     <button 
                         onClick={() => handleExit('CANCEL')}
@@ -1919,6 +1871,11 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                         )}
                     </div>
 
+                    {failedPlaybackId === currentWord.id && !isRevealed && (
+                      <p role="alert" className="absolute top-8 left-6 max-w-[60%] rounded-xl bg-black/80 p-3 text-sm text-amber-200">
+                        {isZh ? '未能播放发音，请点击右侧重播。' : 'Audio failed. Click replay to try again.'}
+                      </p>
+                    )}
                     <button
                       data-ui-sound="off"
                       onClick={() => playAudio(currentWord)}

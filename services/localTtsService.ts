@@ -21,6 +21,9 @@ export const LOCAL_TTS_SOURCE_NAME = 'Local Tiny-Voca TTS';
 
 const MODEL_URL = '/models/tiny-voca-js.gguf';
 const MODEL_CACHE_NAME = 'vibe-tts-model';
+const CACHE_READ_TIMEOUT = 1500;
+const MODEL_FETCH_TIMEOUT = 15000;
+const RUNTIME_TIMEOUT = 10000;
 const PREFERRED_KEY = 'vibe_tts_local_preferred';
 /** Speech-rate bounds for the AccountPanel slider: 0.5x (slowest) – 1x (native). */
 export const LOCAL_TTS_MIN_SPEED = 0.5;
@@ -37,47 +40,89 @@ const fromRuntime = (runtime: VocaRuntime): Synthesizer => async (word, speed) =
   return runtime.toWav(runtime.synthesize(ids, stress, { speed }));
 };
 
-async function loadSynthesizer(): Promise<Synthesizer> {
-  const model = await loadModelBuffer();
+// Cache Storage and dynamic imports have no abort API. Bound the wait as well
+// as cancelling the download so the next attempt can start a fresh load.
+async function withTimeout<T>(ms: number, load: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('Local voice load timed out'));
+    }, ms);
+  });
+  try { return await Promise.race([load(controller.signal), timeout]); }
+  finally { clearTimeout(timer); }
+}
+
+// Keep the inline loader's model reference out of the worker's long-lived closures.
+function loadInlineVoice(model: ArrayBuffer): Promise<Synthesizer> {
+  return withTimeout(RUNTIME_TIMEOUT, async () => {
+    const { createVocaRuntime } = await import('../vendor/tiny-voca/index.ts');
+    return fromRuntime(await createVocaRuntime(model));
+  });
+}
+
+async function initializeVoice(model: ArrayBuffer): Promise<Synthesizer> {
   if (typeof Worker !== 'undefined') {
     let worker: Worker | undefined;
     try {
       worker = new Worker(new URL('./localTtsWorker.ts', import.meta.url), { type: 'module' });
       const voice = worker;
+      const closed = new AbortController();
+      let ready = false;
+      // A dead worker affects every queued request. Retire it once and let
+      // subsequent calls share a single replacement through the lazy loader.
+      const retire = () => {
+        if (closed.signal.aborted) return;
+        if (ready) loadRuntime = createLazyResource(loadSynthesizer);
+        closed.abort();
+        voice.terminate();
+        worker = undefined;
+      };
+      voice.addEventListener('error', retire);
+      voice.addEventListener('messageerror', retire);
       const request = (message: ArrayBuffer | { word: string; speed: number }) => new Promise<ArrayBuffer>((resolve, reject) => {
+        if (closed.signal.aborted) return reject(new Error('Local voice worker unavailable'));
         const { port1, port2 } = new MessageChannel();
         const cleanup = () => {
           clearTimeout(timer);
           port1.close();
-          voice.removeEventListener('error', failed);
+          closed.signal.removeEventListener('abort', failed);
         };
         const failed = () => { cleanup(); reject(new Error('Local voice worker unavailable')); };
-        const timer = setTimeout(failed, 10000);
-        voice.addEventListener('error', failed);
+        const timer = setTimeout(retire, RUNTIME_TIMEOUT);
+        closed.signal.addEventListener('abort', failed);
+        port1.onmessageerror = retire;
+        const initializing = message instanceof ArrayBuffer;
         port1.onmessage = ({ data }) => {
+          // Never cache an empty or malformed reply as a successful recording.
+          const valid = initializing
+            ? data?.ready === true
+            : data?.wav instanceof ArrayBuffer && data.wav.byteLength > 0;
+          if (!valid && !data?.error) return retire();
           cleanup();
           if (data.error) reject(new Error(data.error));
           else resolve(data.wav);
         };
         // Keep a copy of the model until initialization succeeds in case the
         // worker script is blocked (e.g. CSP). WAV replies use transfer lists.
-        try { voice.postMessage(message, [port2]); } catch { failed(); }
+        try { voice.postMessage(message, [port2]); } catch { retire(); }
       });
       await request(model);
+      ready = true;
       return (word, speed) => request({ word, speed });
     } catch (error) {
       worker?.terminate();
       console.warn('[LocalTTS] worker initialization failed, using inline synthesis:', error);
     }
   }
-  const { createVocaRuntime } = await import('../vendor/tiny-voca/index.ts');
-  return fromRuntime(await createVocaRuntime(model));
+  return loadInlineVoice(model);
 }
 
+let bypassCachedModel = false;
 let loadRuntime = createLazyResource(loadSynthesizer);
 
-/** Words that failed synthesis this session (e.g. unpronounceable input) — never retried. */
-const failedWords = new Set<string>();
 /** word → synthesized WAV Blob, valid for this page session only. */
 const sessionCache = new Map<string, Blob>();
 const objectUrls = new WeakMap<Blob, string>();
@@ -90,6 +135,15 @@ const releaseBlob = (blob: Blob) => {
 };
 
 const normalizeWord = (word: string): string => word.toLowerCase().trim();
+
+/** A late media error must not evict a newer recording or another word's URL. */
+export function discardLocalTtsUrl(word: string, url: string): void {
+  const key = `${normalizeWord(word)}@${getLocalTtsSpeed()}`;
+  const blob = sessionCache.get(key);
+  if (!blob || objectUrls.get(blob) !== url) return;
+  sessionCache.delete(key);
+  releaseBlob(blob);
+}
 
 export const isLocalTtsSupportedLang = (lang?: string | null): boolean => {
   const normalized = (lang || 'en').toLowerCase();
@@ -105,40 +159,55 @@ async function validatedBytes(response: Response): Promise<ArrayBuffer> {
   return bytes;
 }
 
-async function loadModelBuffer(): Promise<ArrayBuffer> {
+async function loadSynthesizer(): Promise<Synthesizer> {
   let cache: Cache | undefined;
-  if (typeof caches !== 'undefined') {
-    try {
-      cache = await caches.open(MODEL_CACHE_NAME);
-      const hit = await cache.match(MODEL_URL);
-      if (hit) return await validatedBytes(hit);
-    } catch (error) {
-      console.warn('[LocalTTS] no usable cached model:', error);
+  let cached: ArrayBuffer | undefined;
+  try {
+    if (typeof caches !== 'undefined') {
+      cached = await withTimeout(CACHE_READ_TIMEOUT, async () => {
+        cache = await caches.open(MODEL_CACHE_NAME);
+        if (bypassCachedModel) return;
+        const hit = await cache.match(MODEL_URL);
+        return hit && validatedBytes(hit);
+      });
+    }
+  } catch (error) {
+    console.warn('[LocalTTS] no usable cached model:', error);
+  }
+  if (cached) {
+    try { return await initializeVoice(cached); }
+    catch (error) {
+      // A truncated model may still have a GGUF header. Never depend on
+      // Cache Storage completing its deletion before the next retry.
+      bypassCachedModel = true;
+      void Promise.resolve().then(() => cache.delete(MODEL_URL)).catch(() => {});
+      throw error;
     }
   }
   // Keep fetch outside the cache error handler: an unavailable model must
   // trigger a fallback, not a second identical request for every word.
-  const response = await fetch(MODEL_URL, { signal: AbortSignal.timeout(15000) });
-  const bytes = await validatedBytes(response);
+  const bytes = await withTimeout(MODEL_FETCH_TIMEOUT, async signal =>
+    validatedBytes(await fetch(MODEL_URL, { signal, cache: bypassCachedModel ? 'reload' : 'default' })));
+  const voice = await initializeVoice(bytes);
   if (cache) {
-    try {
-      await cache.put(MODEL_URL, new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream' } }));
-    } catch (error) {
-      console.warn('[LocalTTS] could not cache model:', error);
-    }
+    // Only persist a working model. A slow write must not delay playback.
+    void Promise.resolve().then(() =>
+      cache.put(MODEL_URL, new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream' } }))
+    ).then(() => { bypassCachedModel = false; })
+      .catch(error => console.warn('[LocalTTS] could not cache model:', error));
   }
-  return bytes;
+  return voice;
 }
 
 /**
  * Pure synthesis: word → WAV Blob. No browser-only APIs, so it runs in Node
- * tests. Returns null when unsupported (non-English), already-failed, or on
- * any synthesis error.
+ * tests. Only successful results are cached. A transient failure must not
+ * disable the word for the remainder of the page session.
  */
 export const synthesizeLocalWav = async (word: string, lang: string = 'en'): Promise<Blob | null> => {
   if (!isLocalTtsSupportedLang(lang)) return null;
   const key = normalizeWord(word);
-  if (!key || failedWords.has(key)) return null;
+  if (!key) return null;
 
   const speed = getLocalTtsSpeed();
   const cacheKey = `${key}@${speed}`;
@@ -177,7 +246,6 @@ async function generateWav(key: string, speed: number, cacheKey: string): Promis
     }
     return blob;
   } catch (error) {
-    failedWords.add(key);
     console.warn('[LocalTTS] synthesis failed for', JSON.stringify(key), error);
     return null;
   }
@@ -242,7 +310,6 @@ export const __setRuntimeLoaderForTests = (loader: () => Promise<VocaRuntime>): 
 
 /** Test hook: forget session state between tests. */
 export const __resetLocalTtsForTests = (): void => {
-  failedWords.clear();
   sessionCache.forEach(releaseBlob);
   sessionCache.clear();
 };

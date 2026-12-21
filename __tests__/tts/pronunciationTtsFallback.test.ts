@@ -51,6 +51,7 @@ class FakeAudio {
   get src() { return this._src; }
   set src(value: string) {
     this._src = value;
+    if (value.startsWith('https://slow.test/')) return;
     if (!value) return;
     const failed = this.failHttp && value.startsWith('http');
     queueMicrotask(() => this.emit(failed ? 'error' : 'canplaythrough'));
@@ -305,4 +306,48 @@ test('warmed element retention is bounded without evicting the active speaker', 
     await result;
     service.clearAudioCache();
   }
+});
+
+test('a hanging direct recording and stale cache cannot exhaust the proxy budget', async () => {
+  const { service, elements } = await fixture({ failHttp: false });
+  service.rememberRecordedPronunciation('brook', 'https://slow.test/cached.mp3');
+  const ok = await service.preloadWordAudio('brook', 'en', 150, 'https://slow.test/direct.mp3');
+  assert.equal(ok, true);
+  assert.deepEqual(elements.map(audio => audio.src), ['', '', proxyUrl('brook')]);
+});
+
+test('media that preloads but fails during playback still reaches Tiny-Voca without cycling', async t => {
+  const { service, elements } = await fixture({ failHttp: false });
+  const play = FakeAudio.prototype.play;
+  t.mock.method(FakeAudio.prototype, 'play', function (this: FakeAudio) {
+    return this.src.startsWith('blob:') ? play.call(this) : Promise.reject(new Error('decode failed'));
+  });
+  const direct = PROJECT + '/storage/v1/object/public/word-audio/stream.mp3';
+  assert.equal(await service.preloadWordAudio('stream', 'en', 500, direct), true);
+  const result = await service.playWordPronunciation('stream', 'en', undefined, direct);
+  assert.equal(result.sourceUsed, LOCAL_TTS_SOURCE_NAME);
+  assert.equal(elements.length, 3);
+});
+
+test('a temporary local preload error does not block Tiny-Voca when a warmed recording later fails to play', async t => {
+  const { service, localTts, elements } = await fixture({ failHttp: false, localTtsPreferred: true });
+  let attempts = 0;
+  localTts.__setRuntimeLoaderForTests(async () => ({
+    phonemize: () => ({ ids: [1], stress: [0] }),
+    synthesize() {
+      if (++attempts === 1) throw new Error('first synthesis failed');
+      return new Float32Array(2400);
+    },
+    toWav: () => new ArrayBuffer(4844),
+    sampleRate: 24000,
+  }));
+  const play = FakeAudio.prototype.play;
+  t.mock.method(FakeAudio.prototype, 'play', function (this: FakeAudio) {
+    return this.src.startsWith('blob:') ? play.call(this) : Promise.reject(new Error('decode failed'));
+  });
+  assert.equal(await service.preloadWordAudio('cliff'), true);
+  assert.equal(elements[0].src, proxyUrl('cliff'));
+  assert.equal((await service.playWordPronunciation('cliff')).sourceUsed, LOCAL_TTS_SOURCE_NAME);
+  assert.equal(attempts, 2);
+  assert.equal(elements.length, 2);
 });

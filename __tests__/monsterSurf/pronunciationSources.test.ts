@@ -72,3 +72,27 @@ test('missing configuration or an empty word never substitutes local speech or p
   assert.equal(safePronunciationUrl('https://EXAMPLE.com:443/audio.mp3'), 'https://example.com/audio.mp3');
   assert.equal(safePronunciationUrl('http://example.com/audio.mp3'), 'http://example.com/audio.mp3');
 });
+
+test('historical double-encoded phrase links in direct and local cache resolve to one public recording', () => {
+  const base = project + '/storage/v1/object/public/word-audio/en/';
+  const end = '_English_CalmWoman_16000_32000.mp3';
+  for (const word of ['a lot of', 'a=b', 'yes, please', 'rock & roll', 'a+b=c', 'at 5:30']) {
+    const url = base + encodeURIComponent(word) + end;
+    const old = base + encodeURIComponent(encodeURIComponent(word)) + end;
+    const urls = buildPronunciationCandidates({ word, directUrl: old, cachedUrl: url, supabaseUrl: project });
+    assert.equal(urls[0], url);
+    assert.equal(urls.length, 2);
+    assert.equal(buildPronunciationCandidates({ word, cachedUrl: old, supabaseUrl: project })[0], url);
+    for (const untouched of [old + '?token=abc', old.replace('word-audio', 'other'), old.replace(project, 'https://external.test'), old.replace('en/', 'fr/')]) {
+      assert.equal(buildPronunciationCandidates({ word, directUrl: untouched, supabaseUrl: project })[0], untouched);
+    }
+  }
+});
+
+test('legacy URL repair never unescapes path separators or literal percent text', () => {
+  for (const word of ['a / b', 'a %20 b', 'a ? b', 'a # b']) {
+    const directUrl = project + '/storage/v1/object/public/word-audio/en/' +
+      encodeURIComponent(encodeURIComponent(word)) + '_English_CalmWoman_16000_32000.mp3';
+    assert.equal(buildPronunciationCandidates({ word, directUrl, supabaseUrl: project })[0], directUrl);
+  }
+});

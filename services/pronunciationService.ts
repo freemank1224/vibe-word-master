@@ -13,7 +13,7 @@
 import { buildPronunciationCandidates, safePronunciationUrl } from './pronunciationSources.ts';
 import { audioCacheManager } from './audioCache.ts';
 import { WORD_LEARNING_CONFIG } from '../config/wordLearningConfig.ts';
-import { getLocalTtsSpeed, LOCAL_TTS_SOURCE_NAME, isLocalTtsPreferred, isLocalTtsSupportedLang, synthesizeLocalTts } from './localTtsService.ts';
+import { discardLocalTtsUrl, getLocalTtsSpeed, LOCAL_TTS_SOURCE_NAME, isLocalTtsPreferred, isLocalTtsSupportedLang, synthesizeLocalTts } from './localTtsService.ts';
 
 export interface PronunciationSource {
   name: string;
@@ -80,6 +80,9 @@ const failure = { success: false, sourceUsed: 'None' };
 interface Recording {
   audio: HTMLAudioElement;
   sourceUsed: string;
+  // Include failed preloads so a later playback error continues at the next
+  // source. null represents local synthesis, independent of its Blob URL.
+  attempted: ReadonlySet<string | null>;
 }
 
 // The direct URL and local preference are part of the identity. Changing a
@@ -143,7 +146,7 @@ function useAudio(audio: HTMLAudioElement, signal: AbortSignal, timeoutMs: numbe
 
 async function prepareRecording(
   word: string, lang: string, directUrl: string | null | undefined, preferred: string | undefined,
-  timeoutMs: number, signal: AbortSignal, skip?: string,
+  timeoutMs: number, signal: AbortSignal, skip?: ReadonlySet<string | null>,
 ): Promise<Recording | null> {
   const direct = safePronunciationUrl(directUrl);
   const cachedUrl = audioCacheManager.get(word, lang);
@@ -151,33 +154,42 @@ async function prepareRecording(
     word, lang, directUrl: direct, cachedUrl, supabaseUrl: getSupabaseUrl(),
     uniquenessMode: WORD_LEARNING_CONFIG.pronunciation.uniquenessMode,
   });
-  // The Edge Function already handles retry and endpoint failover. Repeating
-  // its URL with cache-busting parameters can spawn multiple paid syntheses.
+  const directCandidate = direct && candidates[0];
   const localFirst = preferred ? preferred === LOCAL_TTS_SOURCE_NAME : isLocalTtsPreferred();
-  const queue: (string | null)[] = candidates;
-  if (isLocalTtsSupportedLang(lang)) {
+  const attempted = new Set(skip);
+  const queue: (string | null)[] = candidates.filter(url => !attempted.has(url));
+  if (!attempted.has(null) && isLocalTtsSupportedLang(lang)) {
     if (localFirst) queue.unshift(null); else queue.push(null);
   }
-  // Share one network budget across the direct URL, stale cache and proxy.
+  // Keep a single network deadline, reserving at least half for the last
+  // recording (normally the proxy) even if both earlier links hang.
+  let networkLeft = queue.filter(url => url && !url.startsWith('blob:')).length;
+  const earlyBudget = Math.ceil(timeoutMs / (2 * Math.max(1, networkLeft - 1)));
   let deadline = 0;
   for (const candidate of queue) {
     if (signal.aborted) return null;
+    attempted.add(candidate);
     const url = candidate ?? await synthesizeLocalTts(word, lang);
     if (signal.aborted) return null;
-    if (!url || url === skip) continue;
+    if (!url) continue;
     const local = url.startsWith('blob:');
-    if (!local && !deadline) deadline = Date.now() + timeoutMs;
-    const remaining = local ? timeoutMs : deadline - Date.now();
-    if (remaining <= 0) continue;
+    let remaining = timeoutMs;
+    if (!local) {
+      deadline ||= Date.now() + timeoutMs;
+      remaining = deadline - Date.now();
+      if (--networkLeft > 0) remaining = Math.min(remaining, earlyBudget);
+      if (remaining <= 0) continue;
+    }
 
     // Plain playback only: direct Storage audio may not send CORS headers.
     const audio = new Audio();
     if (await useAudio(audio, signal, remaining, url) && !signal.aborted) {
-      const sourceUsed = local ? LOCAL_TTS_SOURCE_NAME : url === direct ? DIRECT_SOURCE
+      const sourceUsed = local ? LOCAL_TTS_SOURCE_NAME : url === directCandidate ? DIRECT_SOURCE
         : url === cachedUrl ? 'Persistent Cache' : supabaseProxySource.name;
       if (!local && url !== cachedUrl) audioCacheManager.set(word, lang, url, sourceUsed);
-      return { audio, sourceUsed };
+      return { audio, sourceUsed, attempted };
     }
+    if (candidate === null && !signal.aborted) discardLocalTtsUrl(word, url);
     release(audio);
     if (!signal.aborted && url === cachedUrl) audioCacheManager.delete(word, lang);
   }
@@ -186,7 +198,7 @@ async function prepareRecording(
 
 function prepare(
   word: string, lang: string, directUrl?: string | null, preferred?: string,
-  timeoutMs = DEFAULT_TIMEOUT, skip?: string,
+  timeoutMs = DEFAULT_TIMEOUT, skip?: ReadonlySet<string | null>,
 ): Promise<Recording | null> {
   const key = recordingKey(word, lang, directUrl, preferred);
   const warmed = prepared.get(key);
@@ -196,6 +208,7 @@ function prepare(
       prepared.set(key, warmed);
       return Promise.resolve(warmed);
     }
+    if (warmed.audio.src.startsWith('blob:')) discardLocalTtsUrl(word, warmed.audio.src);
     release(warmed.audio);
   }
   const pending = loading.get(key);
@@ -267,18 +280,28 @@ export const playWordPronunciation = async (
   const play = async () => {
     const webFirst = preferredSource === webSpeechFallback.name;
     if (webFirst && await playWithWebSpeech(word, lang, signal)) return { success: true, sourceUsed: webSpeechFallback.name };
-    let skip: string | undefined;
-    for (let attempt = 0; attempt < 2 && !signal.aborted; attempt++) {
+    const warmed = prepared.get(key);
+    let skip: ReadonlySet<string | null> | undefined;
+    while (!signal.aborted) {
       const recording = await prepare(word, lang, directUrl, preferredSource, DEFAULT_TIMEOUT, skip);
       if (!recording || signal.aborted) break;
       if (await useAudio(recording.audio, signal, 15000)) return { success: true, sourceUsed: recording.sourceUsed };
       if (signal.aborted) break;
       if (prepared.get(key) === recording) prepared.delete(key);
-      skip = recording.audio.src;
+      if (audioCacheManager.get(word, lang) === recording.audio.src) audioCacheManager.delete(word, lang);
+      if (recording.audio.error && recording.audio.src.startsWith('blob:')) discardLocalTtsUrl(word, recording.audio.src);
       release(recording.audio);
-      // Autoplay may be blocked. Do not start any more network requests for
-      // the same word if this was already the offline fallback.
-      if (skip.startsWith('blob:')) break;
+      // A shared preparation may already have tried the same sources.
+      if (skip && recording.attempted.size <= skip.size) break;
+      // A local attempt that failed during preloading may have recovered
+      // by the time the question is played. Never repeat a paid URL here.
+      if (recording === warmed && recording.sourceUsed !== LOCAL_TTS_SOURCE_NAME && recording.attempted.has(null)) {
+        const remote = new Set(recording.attempted);
+        remote.delete(null);
+        skip = remote;
+      } else {
+        skip = recording.attempted;
+      }
     }
     if (!webFirst && await playWithWebSpeech(word, lang, signal)) return { success: true, sourceUsed: webSpeechFallback.name };
     return failure;

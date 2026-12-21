@@ -1,3 +1,5 @@
+import { resolveRecordingUrl } from '../supabase/functions/pronunciation/recordingPath.ts';
+
 /** Recorded pronunciation sources shared by lessons and games. No player or TTS side effects. */
 export interface PronunciationCandidateOptions {
   word: string;
@@ -31,8 +33,10 @@ export function buildPronunciationCandidates(options: PronunciationCandidateOpti
 
   const candidates: string[] = [];
   const add = (value?: string | null) => {
-    const url = safePronunciationUrl(value);
-    if (url && !candidates.includes(url)) candidates.push(url);
+    const safe = safePronunciationUrl(value);
+    if (!safe) return;
+    const url = resolveRecordingUrl(safe, word, options.supabaseUrl);
+    if (!candidates.includes(url)) candidates.push(url);
   };
   add(options.directUrl);
   add(options.cachedUrl);
