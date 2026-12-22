@@ -65,8 +65,8 @@ import { getShanghaiDateString } from './utils/timezone';
 import { WORD_LEARNING_CONFIG } from './config/wordLearningConfig';
 import { useLanguage } from './contexts/LanguageContext';
 import { DailyCompanion } from './components/DailyCompanion';
-import { HomeTour } from './components/HomeTour';
-import { needsWelcome } from './utils/homeWelcome';
+import { GuidedWordEntry, HomeTour, type TourAction, type TourPreview } from './components/HomeTour';
+import { initialTour, savedTourBatch, type TourState } from './utils/homeWelcome';
 import { useLocalMonsterDay } from './hooks/useLocalMonsterDay';
 import { DailyReviewReminder, ReviewBadge } from './components/DailyReviewReminder';
 import { createReviewReminderHistory, shouldShowDailyReviewReminder } from './utils/dailyReviewReminder';
@@ -496,11 +496,15 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
   const [achievementQueue, setAchievementQueue] = useState<{ achievement: Achievement; coinsAwarded: number }[]>([]);
   const [isReconciled, setIsReconciled] = useState(false);
   const [showAccountPanel, setShowAccountPanel] = useState(false);
-  const [tourOpen, setTourOpen] = useState(false);
-  const [tourFace, setTourFace] = useState<boolean>();
-  const previewTour = useCallback((face?: boolean, panel = false) => {
-    setTourFace(face); setShowAccountPanel(panel);
-  }, []);
+  const [tour, setTour] = useState<TourState>(null);
+  const tourOpen = tour !== null;
+  const [tourPreview, setTourPreview] = useState<TourPreview>();
+  // The test buttons should still match the language used in the guide.
+  // Restore the saved preference when the learner returns to the dashboard.
+  const backOnDashboard = mode === 'DASHBOARD' && !tourOpen && !showQuickTestModal && !showGamePickerModal;
+  React.useLayoutEffect(() => {
+    if (backOnDashboard) setPreviewLanguage(null);
+  }, [backOnDashboard, setPreviewLanguage]);
   const [showGlobalLeaderboard, setShowGlobalLeaderboard] = useState(false);
   const [hasOpenedGlobalLeaderboard, setHasOpenedGlobalLeaderboard] = useState(false);
 
@@ -628,8 +632,11 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
       if (!alive) return;
       const nextUserId = nextSession?.user?.id || null;
       if (authUserIdRef.current !== nextUserId) {
-        setTourOpen(!!nextUserId && needsWelcome(nextSession.user));
-        setTourFace(undefined);
+        const entryUrl = new URL(window.location.href);
+        const directAdd = entryUrl.searchParams.get('mode') === 'add';
+        setTour(initialTour(nextSession?.user, directAdd));
+        setTourPreview(undefined);
+        setPreviewLanguage(null);
         definitionBackfillControllerRef.current?.abort();
         invalidateUserDataReads();
         authUserIdRef.current = nextUserId;
@@ -652,8 +659,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
         setCachedImageWordIds(new Set()); setCachedImageDataUrls({}); setDataError(null);
         latestWordsRef.current = [];
         setWords([]); setSessions([]); setDailyStats({});
-        const entryUrl = new URL(window.location.href);
-        if (nextUserId && entryUrl.searchParams.get('mode') === 'add') {
+        if (nextUserId && directAdd) {
           setMode('INPUT');
           entryUrl.searchParams.delete('mode');
           window.history.replaceState(window.history.state, '', entryUrl);
@@ -1214,6 +1220,13 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
   ): Promise<'saved' | 'retry' | 'aborted'> => {
     if (!session?.user || identity.userId !== session.user.id || authUserIdRef.current !== identity.userId) return 'aborted';
     const creation = editingSessionId ? null : identity.prepare(wordList);
+    const showSaved = (outcome: 'local' | 'cloud') => {
+      if (tour === 'adding' && creation) {
+        setTour({ sessionId: creation.session.id, outcome });
+      } else {
+        showSessionSaveNotice(outcome);
+      }
+    };
     setSaveNotice(null);
     let inserted: SavedImageWord[] = [];
     const creditedDate = getShanghaiDateString();
@@ -1366,7 +1379,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
       setEditingSessionId(null);
 
       void applyDraftImages(session.user.id, wordsData, wordList);
-      showSessionSaveNotice('local');
+      showSaved('local');
       return 'saved';
     }
 
@@ -1381,7 +1394,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
 
       setMode('DASHBOARD');
       setEditingSessionId(null);
-      showSessionSaveNotice('cloud');
+      showSaved('cloud');
 
       if (inserted.length) {
         const ids = new Set(inserted.map(w => w.id));
@@ -1394,6 +1407,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
       void applyDraftImages(session.user.id, inserted, wordList);
       setMode('DASHBOARD');
       setEditingSessionId(null);
+      if (tour === 'adding') setTour(null);
       setDataError(copy('Your session was saved to the cloud. Reconnect to reload your word library.', '本批次已保存到云端。请重新连接以加载词库。'));
     }
     if (editingSessionId) {
@@ -1821,25 +1835,41 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
   const reviewDay = getShanghaiDateString(reviewClock);
   const visibleSaveNotice = saveNotice?.userId === dataUserId ? saveNotice : null;
   const visibleDailyLoginReward = mode === 'TEST' ? null : dailyLoginReward;
+  const allowPopups = !visibleSaveNotice && !tourOpen && !showQuickTestModal && !showGamePickerModal;
   const monster = useLocalMonsterDay();
-  const finishTour = (add: boolean) => {
-    setTourOpen(false); previewTour();
+  const tourBatch = tour && typeof tour === 'object' ? savedTourBatch(tour, visibleWords) : null;
+  const tourSelection = tourBatch?.count ? new Set([tourBatch.sessionId]) : selectedDashboardSessionIds;
+  const finishTour = (action: TourAction) => {
+    setTourPreview(undefined);
+    window.scrollTo(0, 0);
+    if (action === 'add') {
+      setTour('adding');
+      setEditingSessionId(null);
+      setMode('INPUT');
+      return;
+    }
+    setTour(null);
     try { localStorage.setItem(`welcome-tour:${session.user.id}`, 'done'); } catch {}
     if (session.user.user_metadata?.welcome_tour !== 'done') {
       void supabase.auth.updateUser({ data: { welcome_tour: 'done' } }).then(({error}) => {
         if (error) console.warn('[Welcome] Could not sync tour completion:', error.message);
       });
     }
-    window.scrollTo(0, 0);
-    if (add) { setEditingSessionId(null); setMode('INPUT'); }
-    else requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-tour="help"]')?.focus({preventScroll:true}));
+    if (action === 'test') {
+      if (tourSelection.size) handleStartTest(Array.from(tourSelection));
+      else setShowQuickTestModal(true);
+    } else if (action === 'game') {
+      setShowGamePickerModal(true);
+    } else {
+      requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-tour="help"]')?.focus({ preventScroll: true }));
+    }
   };
   const reviewDataReady = !loadingData && !dataError
     && loadedDataIdentityRef.current?.userId === dataUserId
     && loadedDataIdentityRef.current?.revision === dataIdentityRevision;
   const reviewBlocked = reviewDay !== loginReviewDay || mode !== 'DASHBOARD' || !!dailyLoginReward || !!pendingCoinReward
-    || !!visibleSaveNotice || tourOpen || !isReconciled || showAccountPanel || showGlobalLeaderboard
-    || showQuickTestModal || showGamePickerModal || showDeleteConfirm || !!conflictModal;
+    || !allowPopups || !isReconciled || showAccountPanel || showGlobalLeaderboard
+    || showDeleteConfirm || !!conflictModal;
   const reviewPending = shouldShowDailyReviewReminder({ userId: dataUserId, day: reviewDay, dueCount: dueWords.length,
     dataReady: reviewDataReady, rewardReady: dailyRewardSettled, blocked: reviewBlocked }, reviewHistoryRef.current);
   useEffect(() => {
@@ -2134,7 +2164,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
             <button
               type="button"
               data-tour="help"
-              onClick={() => setTourOpen(true)}
+              onClick={() => { setHighlightRecentSessions(false); setTour('home'); }}
               aria-haspopup="dialog"
               className="inline-flex min-h-9 shrink-0 items-center gap-2 rounded-full border border-mid-charcoal px-3 text-sm text-text-light transition-colors hover:border-electric-blue hover:text-electric-blue focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-electric-blue"
             >
@@ -2181,12 +2211,12 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
             planetUserId={session.user.id}
             key={session.user.id}
             tourOpen={tourOpen}
-            monster={monster} tourFace={tourFace}
+            monster={monster} tourPreview={tourPreview}
             stats={getStats()}
             sessions={visibleSessions}
             words={visibleWords}
             cachedImageDataUrls={cachedImageDataUrls}
-            selectedSessionIds={selectedDashboardSessionIds}
+            selectedSessionIds={tourSelection}
             onToggleSessionSelect={(id) => {
                 setSelectedDashboardSessionIds(prev => {
                     const next = new Set(prev);
@@ -2220,12 +2250,14 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
             userId={session.user.id}
             onImageNotice={showImageNotice}
             exitRef={inputExit}
+            guided={tour === 'adding'}
             plannedFamily={plannedFamily}
             initialWords={editingSessionId ? visibleWords.filter(w => w.sessionId === editingSessionId) : undefined}
             currentLibrary={editingSessionId ? (sessions.find(s => s.id === editingSessionId)?.libraryTag || 'Custom') : 'Custom'}
             onComplete={handleSaveSession}
             onSaveFailure={() => showSessionSaveNotice('failed')}
             onCancel={() => {
+                if (tour === 'adding') finishTour('exit');
                 setEditingSessionId(null);
                 setMode('DASHBOARD');
             }}
@@ -2395,7 +2427,8 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
                     <p className="text-text-dark font-body mb-8"><HoverTranslationText text="Select which words you want to practice right now." translation="选择你现在想练习的单词范围。" /></p>
                     
                     <div className="grid gap-4">
-                        <button 
+                        <button
+                            autoFocus
                             onClick={() => {
                                 if (selectedDashboardSessionIds.size > 0) {
                                     handleStartTest(Array.from(selectedDashboardSessionIds));
@@ -2467,7 +2500,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
             />
         )}
         
-        {!visibleSaveNotice && mode === 'DASHBOARD' && reviewReminderOwner === session.user.id && dueWords.length > 0 && !dailyLoginReward && !pendingCoinReward && (
+        {allowPopups && mode === 'DASHBOARD' && reviewReminderOwner === session.user.id && dueWords.length > 0 && !dailyLoginReward && !pendingCoinReward && (
           <DailyReviewReminder count={dueWords.length} anchorRef={reviewBadgeRef}
             onClose={() => { setReviewReminderOwner(null); reviewBadgeRef.current?.focus(); }}
             onStart={() => {
@@ -2477,7 +2510,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
         )}
 
         {/* Queued rewards wait until save feedback clears the center of the screen. */}
-        {!visibleSaveNotice && !tourOpen && !dailyLoginReward && !pendingCoinReward && !reviewPending && reviewReminderOwner !== session.user.id && achievementQueue.length > 0 && (
+        {allowPopups && mode !== 'TEST' && !dailyLoginReward && !pendingCoinReward && !reviewPending && reviewReminderOwner !== session.user.id && achievementQueue.length > 0 && (
             <AchievementUnlockModal
                 achievement={achievementQueue[0].achievement}
                 coinsAwarded={achievementQueue[0].coinsAwarded}
@@ -2486,7 +2519,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
         )}
 
         {/* Daily Login Reward Modal */}
-        {!visibleSaveNotice && !tourOpen && visibleDailyLoginReward && (
+        {allowPopups && visibleDailyLoginReward && (
           <DailyLoginRewardModal
             reward={visibleDailyLoginReward}
             onClose={() => setDailyLoginReward(null)}
@@ -2494,7 +2527,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
         )}
 
         {/* Coin Reward Popup (quiz / puzzle / achievement bonus) */}
-        {!visibleSaveNotice && !visibleDailyLoginReward && pendingCoinReward && (
+        {allowPopups && !visibleDailyLoginReward && pendingCoinReward && (
           <CoinRewardPopup
             amount={pendingCoinReward.amount}
             source={pendingCoinReward.source}
@@ -2511,8 +2544,11 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
         <p>{t.footerText}</p>
       </footer>
 
-      {tourOpen && mode === 'DASHBOARD' && <HomeTour key={session.user.id} monster={monster} preview={previewTour} previewLanguage={setPreviewLanguage} finish={finishTour} />}
-      {showAccountPanel && session && (
+      {tourOpen && mode === 'DASHBOARD' && (
+        <HomeTour key={session.user.id} monster={monster} preview={setTourPreview}
+          batch={tourBatch} hasWords={visibleWords.length > 0} selectedCount={tourSelection.size} finish={finishTour} />
+      )}
+      {(showAccountPanel || tourPreview === 'profile') && session && (
         <AccountPanel
           user={session.user}
           words={visibleWords}
@@ -2992,7 +3028,7 @@ const dashboardTitleArtwork = {
 const Dashboard: React.FC<{
   planet: PlanetPlaySession;
   planetUserId: string;
-  monster: number; tourFace?: boolean; tourOpen: boolean;
+  monster: number; tourPreview?: TourPreview; tourOpen: boolean;
   stats: Record<string, DayStats>,
   sessions: InputSession[],
   words: WordEntry[],
@@ -3011,7 +3047,7 @@ const Dashboard: React.FC<{
   highlightRecentSessions?: boolean,
   onDismissRecentSessionsHighlight?: () => void,
   persistedUnlocks?: Set<string>,
-}> = ({ planet, planetUserId, monster, tourFace, tourOpen, stats, sessions, words, cachedImageDataUrls = {}, selectedSessionIds, onToggleSessionSelect, onStartInput, onStartTest, onStartEdit, onOpenLibrary, onQuickTest, onOpenGamePicker, onDeleteSessions, onManualSync, syncingSessionId, highlightRecentSessions = false, onDismissRecentSessionsHighlight, persistedUnlocks }) => {
+}> = ({ planet, planetUserId, monster, tourPreview, tourOpen, stats, sessions, words, cachedImageDataUrls = {}, selectedSessionIds, onToggleSessionSelect, onStartInput, onStartTest, onStartEdit, onOpenLibrary, onQuickTest, onOpenGamePicker, onDeleteSessions, onManualSync, syncingSessionId, highlightRecentSessions = false, onDismissRecentSessionsHighlight, persistedUnlocks }) => {
   const { isZh } = useLanguage();
   const tr = (en: string, zh: string) => isZh ? zh : en;
   const t = useT();
@@ -3098,7 +3134,7 @@ const Dashboard: React.FC<{
   };
 
   return (
-    <div className="relative grid lg:grid-cols-12 gap-8 items-stretch animate-in fade-in slide-in-from-bottom-4 duration-700">
+    <div className={`relative grid lg:grid-cols-12 gap-8 items-stretch ${tourOpen ? '' : 'animate-in fade-in slide-in-from-bottom-4 duration-700'}`}>
       <ImagePreviewModal
         items={wordsWithImages}
         currentId={previewImage?.id ?? null}
@@ -3230,10 +3266,10 @@ const Dashboard: React.FC<{
           </div>
         </div>
 
-        <div className="flex flex-col lg:flex-row gap-4 md:gap-6">
+        <div className="grid lg:grid-cols-3 gap-4 md:gap-6">
           <button
             data-tour="add" onClick={onStartInput}
-            className="flex-1 bg-mid-charcoal border-2 border-electric-green text-electric-green font-headline text-2xl md:text-3xl py-7 md:py-8 px-6 md:px-10 rounded-2xl hover:bg-electric-green hover:text-charcoal transition-all transform hover:-translate-y-1 hover:shadow-2xl flex items-center justify-center gap-4"
+            className={`border-2 border-electric-green font-headline text-2xl md:text-3xl py-7 md:py-8 px-6 md:px-10 rounded-2xl transition-all transform hover:-translate-y-1 hover:shadow-2xl flex items-center justify-center gap-4 ${words.length ? 'bg-mid-charcoal text-electric-green hover:bg-electric-green hover:text-charcoal' : 'bg-electric-green text-charcoal hover:bg-white'}`}
           >
             <span className="material-symbols-outlined text-4xl">add_circle</span>
             {t.addWords}
@@ -3242,15 +3278,16 @@ const Dashboard: React.FC<{
           {selectedSessionIds.size > 0 ? (
              <button
                 data-tour="test" onClick={() => onStartTest(Array.from(selectedSessionIds))}
-                className="flex-1 bg-electric-blue text-charcoal font-headline text-2xl md:text-3xl py-7 md:py-8 px-6 md:px-10 rounded-2xl hover:bg-white transition-all transform hover:-translate-y-1 hover:shadow-[0_0_20px_rgba(0,240,255,0.4)] flex items-center justify-center gap-4 animate-in fade-in"
+                className="bg-electric-blue text-charcoal font-headline text-2xl md:text-3xl py-7 md:py-8 px-4 rounded-2xl hover:bg-white transition-all transform hover:-translate-y-1 hover:shadow-[0_0_20px_rgba(0,240,255,0.4)] flex items-center justify-center gap-4 animate-in fade-in"
              >
                 <span className="material-symbols-outlined text-4xl">checklist</span>
                 {t.testSelected(selectedSessionIds.size)}
              </button>
           ) : (
              <button
-                className="flex-1 bg-electric-green text-charcoal font-headline text-2xl md:text-3xl py-7 md:py-8 px-6 md:px-10 rounded-2xl hover:bg-electric-blue transition-all transform hover:-translate-y-1 hover:shadow-2xl flex items-center justify-center gap-4"
-                data-tour="test" onClick={() => (sessions && sessions.length > 0) ? onQuickTest() : onStartInput()}
+                className={`font-headline text-2xl md:text-3xl py-7 md:py-8 px-6 md:px-10 rounded-2xl hover:bg-electric-blue hover:text-charcoal transition-all transform hover:-translate-y-1 hover:shadow-2xl flex items-center justify-center gap-4 ${words.length ? 'bg-electric-green text-charcoal' : 'bg-mid-charcoal text-electric-blue border-2 border-electric-blue'}`}
+                data-tour="test" onClick={() => words.length ? onQuickTest() : onStartInput()}
+                title={words.length ? undefined : tr('Add a word first', '先添加单词，保存后就能测试')}
              >
                 <span className="material-symbols-outlined text-4xl">play_arrow</span>
                 {t.quickTest}
@@ -3259,7 +3296,7 @@ const Dashboard: React.FC<{
 
           <button
             data-tour="game" onClick={onOpenGamePicker}
-            className="flex-1 bg-mid-charcoal border-2 border-electric-purple text-electric-purple font-headline text-2xl md:text-3xl py-7 md:py-8 px-6 md:px-10 rounded-2xl hover:bg-electric-purple hover:text-white transition-all transform hover:-translate-y-1 hover:shadow-[0_0_25px_rgba(187,0,255,0.35)] flex items-center justify-center gap-4"
+            className="bg-mid-charcoal border-2 border-electric-purple text-electric-purple font-headline text-2xl md:text-3xl py-7 md:py-8 px-6 md:px-10 rounded-2xl hover:bg-electric-purple hover:text-white transition-all transform hover:-translate-y-1 hover:shadow-[0_0_25px_rgba(187,0,255,0.35)] flex items-center justify-center gap-4"
           >
             <span className="material-symbols-outlined text-4xl">sports_esports</span>
             {t.gameMode}
@@ -3332,7 +3369,7 @@ const Dashboard: React.FC<{
             {sessions.length === 0 ? (
                 <div className="p-12 border-2 border-dashed border-mid-charcoal rounded-xl text-center text-text-dark h-96 flex flex-col items-center justify-center">
                     <DailyCompanion pose="wait" size={152} day={monster} />
-                    <p className="my-3">{tr('No study sessions yet.', '还没有学习批次。')}</p>
+                    <p className="my-3 text-text-light">{tr('Add a word to make your first test.', '先添加一个想记的词，保存后就能测试。')}</p>
                     <button className="px-4 py-2 rounded-lg bg-mid-charcoal text-electric-green hover:bg-electric-green hover:text-charcoal" onClick={onStartInput}>{t.addWords}</button>
                 </div>
             ) : showAllSessions ? (
@@ -3444,9 +3481,9 @@ const Dashboard: React.FC<{
       </div>
 
       <div className="lg:col-span-4 flex flex-col gap-4">
-        <CalendarPlanetCard key={planetUserId} userId={planetUserId} onStudy={onQuickTest} planet={planet} stats={stats} tourOpen={tourOpen} />
+        <CalendarPlanetCard key={planetUserId} userId={planetUserId} onStudy={onQuickTest} planet={planet} stats={stats} tourOpen={tourOpen} previewPlanet={tourPreview === 'planet'} />
 
-        <LeaderboardPanel stats={stats} words={words} tourFace={tourFace} />
+        <LeaderboardPanel stats={stats} words={words} tourFace={tourPreview === 'puzzle' ? true : tourPreview === 'ranking' ? false : undefined} />
 
         <AchievementsPanel words={words} sessions={sessions} dailyStats={stats} persistedUnlocks={persistedUnlocks} className="flex-1" />
       </div>
@@ -4333,6 +4370,7 @@ const InputMode: React.FC<{
   userId: string,
   onImageNotice: (error: unknown, userId: string) => boolean,
   exitRef: React.Ref<() => void>,
+  guided?: boolean,
   plannedFamily?: FamilyPlan | null,
   initialWords?: WordEntry[],
   currentLibrary: string, // The library tag of the session being edited (or 'Custom' for new sessions)
@@ -4344,7 +4382,7 @@ const InputMode: React.FC<{
   cachedImageWordIds?: Set<string>,
   cachedImageDataUrls?: Record<string, string>,
   onGenerateImageForWord?: (word: { id: string; text: string; language?: string | null; hasExistingImage?: boolean }) => Promise<boolean>
-}> = ({ userId, onImageNotice, exitRef, plannedFamily, initialWords = [], currentLibrary, onComplete, onSaveFailure, onCancel, onDeleteWord, allWords, cachedImageWordIds = new Set(), cachedImageDataUrls = {}, onGenerateImageForWord }) => {
+}> = ({ userId, onImageNotice, exitRef, guided, plannedFamily, initialWords = [], currentLibrary, onComplete, onSaveFailure, onCancel, onDeleteWord, allWords, cachedImageWordIds = new Set(), cachedImageDataUrls = {}, onGenerateImageForWord }) => {
   const { isZh } = useLanguage();
   const tr = (en: string, zh: string) => isZh ? zh : en;
   const [currentWords, setCurrentWords] = useState<EditableWord[]>(
@@ -4817,8 +4855,9 @@ const InputMode: React.FC<{
 
   const saveIdentity = useRef<SessionIdentity | null>(null);
   const saveInFlight = useRef(false);
+  const unfinishedEntry = !!guided && (isProcessing || !!inputValue.trim());
   const handleSubmitSession = async () => {
-    if (isSaving || saveInFlight.current) return;
+    if (isSaving || saveInFlight.current || unfinishedEntry) return;
     saveInFlight.current = true;
     setIsSaving(true);
     setSaveFailed(false);
@@ -5001,11 +5040,21 @@ const InputMode: React.FC<{
           </div>
         </div>
 
-        <div className="h-6 flex items-center justify-center">
+        {guided ? (
+          <GuidedWordEntry
+            repetitions={repeatCount}
+            progress={targetWord ? drillProgress : null}
+            hasWords={allWords.length > 0}
+            ready={currentWords.length > 0 && !targetWord && !familyQueue && !pendingMeaningSelection}
+            unfinished={unfinishedEntry}
+            retry={saveFailed}
+            onSave={handleSubmitSession}
+          />
+        ) : <div className="h-6 flex items-center justify-center">
           {initialWords.length > 0 && (
             <span className="font-mono text-xs text-electric-blue border border-electric-blue/30 px-3 py-1 rounded-full uppercase tracking-wider"><HoverTranslationText text="Editing Mode" translation="编辑模式" /></span>
           )}
-        </div>
+        </div>}
       </div>
 
       <div ref={drillRef} className="word-entry-drill relative flex flex-col items-center">
@@ -5038,6 +5087,7 @@ const InputMode: React.FC<{
 
         <LargeWordInput
           fillWidth
+          ariaDescribedBy={guided ? 'tour-coach' : undefined}
           manageFocus={!familySuggestion && !showUnsavedWarning && !pendingMeaningSelection}
           autoFocus={!saveFailed && !familySuggestion && !showUnsavedWarning && !pendingMeaningSelection}
           fieldCorner={!pendingMeaningSelection && !previewId && !wordToDelete && !showUnsavedWarning && !saveFailed && (
@@ -5294,11 +5344,11 @@ const InputMode: React.FC<{
             ref={saveButtonRef}
             aria-describedby={saveFailed ? 'session-save-error' : undefined}
             onClick={handleSubmitSession}
-            disabled={currentWords.length === 0 || !!targetWord || !!pendingMeaningSelection || !!familyQueue}
+            disabled={unfinishedEntry || currentWords.length === 0 || !!targetWord || !!pendingMeaningSelection || !!familyQueue}
             className={`w-full max-w-md py-6 rounded-2xl font-headline text-3xl transition-all transform hover:-translate-y-1 hover:shadow-2xl flex items-center justify-center gap-3 disabled:opacity-50 disabled:transform-none bg-mid-charcoal text-text-light hover:bg-electric-green hover:text-charcoal border-2 border-transparent hover:border-white`}
         >
             <span className="material-symbols-outlined text-4xl">check_circle</span>
-            {targetWord || familyQueue ? <HoverTranslationText text="FINISH WORD FIRST" translation="请先完成当前单词" /> : pendingMeaningSelection ? <HoverTranslationText text="SELECT MEANING FIRST" translation="请先选择释义" /> : saveFailed ? tr('RETRY SAVE', '重新保存') : (initialWords.length > 0 ? <HoverTranslationText text="UPDATE SESSION" translation="更新本次批次" /> : <HoverTranslationText text="FINISH & SAVE" translation="完成并保存" />)}
+            {unfinishedEntry || targetWord || familyQueue ? <HoverTranslationText text="FINISH WORD FIRST" translation="请先完成当前单词" /> : pendingMeaningSelection ? <HoverTranslationText text="SELECT MEANING FIRST" translation="请先选择释义" /> : saveFailed ? tr('RETRY SAVE', '重新保存') : (initialWords.length > 0 ? <HoverTranslationText text="UPDATE SESSION" translation="更新本次批次" /> : <HoverTranslationText text="FINISH & SAVE" translation="完成并保存" />)}
         </button>
       </div>
 
@@ -5390,11 +5440,11 @@ const InputMode: React.FC<{
                             setShowUnsavedWarning(false);
                             await handleSubmitSession();
                         }}
-                        disabled={!!targetWord || !!familyQueue || !!pendingMeaningSelection}
+                        disabled={unfinishedEntry || !!targetWord || !!familyQueue || !!pendingMeaningSelection}
                         className="w-full py-4 rounded-xl bg-electric-green text-charcoal hover:bg-white transition-all font-headline tracking-wider text-lg shadow-lg disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                     >
                         <span className="material-symbols-outlined">save</span>
-                        {targetWord || familyQueue ? <HoverTranslationText text="FINISH WORD FIRST" translation="请先完成当前单词" /> : pendingMeaningSelection ? <HoverTranslationText text="SELECT MEANING FIRST" translation="请先选择释义" /> : <HoverTranslationText text="SAVE & UPDATE" translation="保存并更新" />}
+                        {unfinishedEntry || targetWord || familyQueue ? <HoverTranslationText text="FINISH WORD FIRST" translation="请先完成当前单词" /> : pendingMeaningSelection ? <HoverTranslationText text="SELECT MEANING FIRST" translation="请先选择释义" /> : <HoverTranslationText text="SAVE & UPDATE" translation="保存并更新" />}
                     </button>
                     <button 
                         onClick={() => {

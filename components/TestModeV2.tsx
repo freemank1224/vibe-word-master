@@ -1443,7 +1443,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                                 : 'bg-gray-800 text-gray-500 cursor-not-allowed opacity-50'}`}
                     >
                         {!isSelectionConfirmed
-                            ? (isZh ? '准备测验' : 'PREPARE NEURAL LINK')
+                            ? (isZh ? '准备测验' : 'PREPARE TEST')
                             : isRetryingAudio
                                 ? (isZh ? '正在重试发音…' : 'RETRYING AUDIO...')
                                 : !isResourcesLoaded
@@ -1452,7 +1452,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                                         ? (isZh ? '发音尚未就绪' : 'AUDIO INCOMPLETE')
                                         : missingResources.audio
                                             ? (isZh ? `先测已就绪的 ${readyCount} 个词` : `Test ${readyCount} ready words only`)
-                                            : (isZh ? '开始测验' : 'START SESSION')}
+                                            : (isZh ? '开始测验' : 'START TEST')}
                     </button>
                     <button 
                         onClick={() => handleExit('CANCEL')}

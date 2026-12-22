@@ -18,9 +18,9 @@ const loadPlanet = () => import('../features/monster-planet/PlanetDetail');
 const PlanetDetail = createLazyFeature(() => loadPlanet().then(module => ({ default: module.PlanetDetail })), '星球地图', true, true);
 const preparePlanet = () => { void loadPlanet().catch(() => { /* The dialog provides a retry. */ }); };
 
-type Props = { userId: string; onStudy: () => void; stats: Record<string, DayStats>; tourOpen?: boolean; planet: PlanetPlaySession };
+type Props = { userId: string; onStudy: () => void; stats: Record<string, DayStats>; tourOpen?: boolean; previewPlanet?: boolean; planet: PlanetPlaySession };
 
-export function CalendarPlanetCard({ stats, tourOpen = false, planet, userId, onStudy }: Props) {
+export function CalendarPlanetCard({ stats, tourOpen = false, previewPlanet = false, planet, userId, onStudy }: Props) {
   const { isZh, setLanguage } = useLanguage();
   const [face, setFace] = useState<'calendar' | 'planet'>('calendar');
   const [expanded, setExpanded] = useState(false);
@@ -45,7 +45,7 @@ export function CalendarPlanetCard({ stats, tourOpen = false, planet, userId, on
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const backdropStart = useRef(false);
-  const planetVisible = !tourOpen && face === 'planet';
+  const planetVisible = tourOpen ? previewPlanet : face === 'planet';
 
   useEffect(() => {
     const syncVisibility = () => setVisible(!document.hidden);
@@ -141,6 +141,7 @@ export function CalendarPlanetCard({ stats, tourOpen = false, planet, userId, on
     <>
       <div
         className="calendar-planet-card"
+        data-tour="planet"
         data-face={planetVisible ? 'planet' : 'calendar'}
         data-celebrating={!!claim && planetVisible && !expanded || undefined}
         data-tour-active={tourOpen || undefined}

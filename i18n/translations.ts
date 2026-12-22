@@ -102,7 +102,7 @@ export const translations = {
     testSelected: (n: number) => `TEST SELECTED (${n})`,
     quickTest: 'QUICK TEST',
     gameMode: 'GAME MODE',
-    dashboardDesc: ['Master vocabulary with challenges and AI.'],
+    dashboardDesc: ['Add your own words, then test yourself.', 'Keep practicing to claim land on Monster Planet!'],
     wordsUnit: (n: number) => `${n} WORDS`,
     imagePreview: 'Image Preview',
     returnToDashboard: 'RETURN TO DASHBOARD',
@@ -118,7 +118,7 @@ export const translations = {
     totalPoints: 'Total Points',
     timeElapsed: 'Time',
     reviewWordsCleared: 'Review Words Cleared',
-    restoreSystem: 'RESTORE SYSTEM',
+    restoreSystem: 'RETURN TO DASHBOARD',
   },
   zh: {
     // App states
@@ -223,7 +223,7 @@ export const translations = {
     testSelected: (n: number) => `测试已选（${n}）`,
     quickTest: '快速测试',
     gameMode: '游戏模式',
-    dashboardDesc: ['AI全面辅助的自助单词记忆，', '靠你的努力成为怪兽星球上的最大领主！'],
+    dashboardDesc: ['自助背词，先添加，再测试！', '每天练一练，在怪兽星球上开拓领地。'],
     wordsUnit: (n: number) => `${n} 个单词`,
     imagePreview: '图片预览',
     returnToDashboard: '返回仪表盘',
