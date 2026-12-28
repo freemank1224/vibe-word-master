@@ -11,7 +11,7 @@ self.onmessage = async ({ data, ports }: MessageEvent) => {
       reply.postMessage({ ready: true });
     } else {
       const { ids, stress } = runtime.phonemize(data.word);
-      const wav = runtime.toWav(runtime.synthesize(ids, stress, { speed: data.speed }));
+      const wav = runtime.toWav(runtime.synthesize(ids, stress, { speed: data.speed, voice: data.voice }));
       reply.postMessage({ wav }, [wav]);
     }
   } catch (error) {

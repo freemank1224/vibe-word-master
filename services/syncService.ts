@@ -5,6 +5,7 @@
 
 import { supabase } from '../lib/supabaseClient';
 import { saveSessionData } from './dataService';
+import { insertWithOriginFallback } from './wordOrigin.ts';
 import type { WordEntry, InputSession } from '../types';
 import { createLocalBackupStore, indexedBackupKey, isOwnedLocalBackup, localBackupKey, mapCloudWord, newWordRow, requireBackupOwner, sessionWordContentKey, wordMetadata } from './sessionSyncModel.ts';
 import type { LocalBackup, OwnedLocalBackup, SessionWithSync, SyncStatus } from './sessionSyncModel.ts';
@@ -529,12 +530,8 @@ const syncSessionWords = async (userId: string, session: InputSession, words: Wo
     // ON CONFLICT DO NOTHING is race-safe: an existing word and its FK-linked
     // learning events are never deleted, replaced, or given a stale snapshot.
     const rows = batch.map(word => newWordRow(userId, session.id, word));
-    const insert = (items: Record<string,unknown>[]) =>
-      supabase.from('words').upsert(items, { onConflict: 'id', ignoreDuplicates: true });
-    let result = await insert(rows);
-    if (result.error && ['42703','PGRST204'].includes(result.error.code) && result.error.message.includes('planet_manual')) {
-      result = await insert(rows.map(({ planet_manual: _source, ...original }) => original));
-    }
+    const result = await insertWithOriginFallback(rows, items =>
+      supabase.from('words').upsert(items, { onConflict: 'id', ignoreDuplicates: true }));
     if (result.error) throw result.error;
     for (let index = 0; index < batch.length; index += 4) {
       await assertCurrentUser(userId);

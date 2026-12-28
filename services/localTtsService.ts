@@ -11,11 +11,11 @@
  * - Synthesized WAVs are session-only Blob URLs: they cannot be persisted to
  *   the localStorage URL cache (`audioCacheManager`), so consumers must treat
  *   `blob:` URLs as ephemeral and never write them to persistent storage.
- * - English only (tiny-voca is a single-language model, voice pinned to M2).
+ * - English only. Words use M2, dialogue lines can also use F2.
  */
 
 import { createLazyResource } from '../utils/lazyResource.ts';
-import type { VocaRuntime } from '../vendor/tiny-voca/index.ts';
+import type { LocalVoice, VocaRuntime } from '../vendor/tiny-voca/index.ts';
 
 export const LOCAL_TTS_SOURCE_NAME = 'Local Tiny-Voca TTS';
 
@@ -33,11 +33,11 @@ const SPEED_KEY = 'vibe_tts_local_speed';
 /** Session cache cap; each word WAV is ~30–100 KB, so this stays well under control. */
 const MAX_SESSION_CACHE = 300;
 
-type Synthesizer = (word: string, speed: number) => Promise<ArrayBuffer>;
+type Synthesizer = (word: string, speed: number, voice?: LocalVoice) => Promise<ArrayBuffer>;
 
-const fromRuntime = (runtime: VocaRuntime): Synthesizer => async (word, speed) => {
+const fromRuntime = (runtime: VocaRuntime): Synthesizer => async (word, speed, voice) => {
   const { ids, stress } = runtime.phonemize(word);
-  return runtime.toWav(runtime.synthesize(ids, stress, { speed }));
+  return runtime.toWav(runtime.synthesize(ids, stress, { speed, voice }));
 };
 
 // Cache Storage and dynamic imports have no abort API. Bound the wait as well
@@ -82,7 +82,7 @@ async function initializeVoice(model: ArrayBuffer): Promise<Synthesizer> {
       };
       voice.addEventListener('error', retire);
       voice.addEventListener('messageerror', retire);
-      const request = (message: ArrayBuffer | { word: string; speed: number }) => new Promise<ArrayBuffer>((resolve, reject) => {
+      const request = (message: ArrayBuffer | { word: string; speed: number; voice?: LocalVoice }) => new Promise<ArrayBuffer>((resolve, reject) => {
         if (closed.signal.aborted) return reject(new Error('Local voice worker unavailable'));
         const { port1, port2 } = new MessageChannel();
         const cleanup = () => {
@@ -111,7 +111,7 @@ async function initializeVoice(model: ArrayBuffer): Promise<Synthesizer> {
       });
       await request(model);
       ready = true;
-      return (word, speed) => request({ word, speed });
+      return (word, speed, voice) => request({ word, speed, voice });
     } catch (error) {
       worker?.terminate();
       console.warn('[LocalTTS] worker initialization failed, using inline synthesis:', error);
@@ -122,6 +122,12 @@ async function initializeVoice(model: ArrayBuffer): Promise<Synthesizer> {
 
 let bypassCachedModel = false;
 let loadRuntime = createLazyResource(loadSynthesizer);
+
+/** Dialogue owns the audio for its round. Keep sentences out of the shared word cache. */
+export async function synthesizeDialogueWav(text: string, voice: LocalVoice): Promise<Blob> {
+  const synthesize = await loadRuntime();
+  return new Blob([await synthesize(text, getLocalTtsSpeed(), voice)], { type: 'audio/wav' });
+}
 
 /** word → synthesized WAV Blob, valid for this page session only. */
 const sessionCache = new Map<string, Blob>();

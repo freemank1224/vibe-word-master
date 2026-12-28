@@ -9,4 +9,4 @@
 
 Usage in this app: `services/localTtsService.ts` synthesizes English word
 pronunciations in the browser when the MiniMax-backed online pipeline is
-unavailable. Voice is pinned to `M2` (upstream male speaker).
+unavailable. Words use `M2`. Dialogue uses `F2` and `M2` for the two speakers.

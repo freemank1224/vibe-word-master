@@ -1,6 +1,7 @@
 
 import React, { useEffect, useLayoutEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
+import { clearDialogueSettings } from './features/dialogue/clearSettings';
 import { LandingPage } from './components/LandingPage';
 import { createLazyFeature } from './components/LazyFeature';
 import { supabase, isSupabaseConfigured } from './lib/supabaseClient';
@@ -27,6 +28,7 @@ function Entry() {
     // takes over session changes, including future sign-outs and account swaps.
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       if (session) setActive(true);
+      else clearDialogueSettings();
     });
     return () => subscription.unsubscribe();
   }, [active, started]);

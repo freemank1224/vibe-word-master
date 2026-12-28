@@ -44,6 +44,18 @@ interface ChampionsCache {
 }
 
 let championsCache: ChampionsCache | null = null;
+let learningRevision = 0;
+const listeners = new Set<() => void>();
+export const getLearningRevision = () => learningRevision;
+export function subscribeLearningPoints(refresh: () => void) {
+  listeners.add(refresh);
+  return () => { listeners.delete(refresh); };
+}
+export function notifyLearningPointsChanged() {
+  learningRevision++;
+  clearGlobalChampionsCache();
+  listeners.forEach(refresh => refresh());
+}
 let championsInFlight: Promise<ChampionInfo[]> | null = null;
 let coinRowsVersion = 0;
 let latestCoinRows: LeaderboardRow[] = [];
@@ -82,6 +94,7 @@ export const fetchGlobalChampions = async (
   }
 
   championsInFlight = (async () => {
+    const revision = learningRevision;
     const coinsAtRequestStart = coinRowsVersion;
     const { data, error } = await supabase.rpc('get_global_champions');
     if (error) {
@@ -90,13 +103,15 @@ export const fetchGlobalChampions = async (
         error.message,
       );
       // Keep stale cache (if any) on transient errors so the banner stays stable.
-      championsInFlight = null;
+      if (revision === learningRevision) championsInFlight = null;
       throw error;
     }
     const initial = (Array.isArray(data) ? data : []).map(normalizeChampion);
     const champions = coinsAtRequestStart === coinRowsVersion ? initial : withCoinChampion(initial, latestCoinRows);
-    championsCache = { data: champions, fetchedAt: Date.now() };
-    championsInFlight = null;
+    if (revision === learningRevision) {
+      championsCache = { data: champions, fetchedAt: Date.now() };
+      championsInFlight = null;
+    }
     return champions;
   })();
 
@@ -144,7 +159,7 @@ export const fetchGlobalLeaderboard = async (
 ): Promise<LeaderboardRow[]> => {
   const { data: { session } } = await supabase.auth.getSession();
   // The response includes is_current_user; never share an in-flight response across accounts.
-  const revision = category === 'coins' ? getWalletRefreshRevision() : 0;
+  const revision = category === 'coins' ? getWalletRefreshRevision() : category === 'daily_total' ? learningRevision : 0;
   const key = `${session?.user.id ?? 'anonymous'}:${category}:${limit}:${revision}`;
   const pending = leaderboardRequests.get(key);
   if (pending) return pending;

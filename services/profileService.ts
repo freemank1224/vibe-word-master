@@ -87,7 +87,7 @@ export const getProfile = async (userId: string): Promise<UserProfile | null> =>
     .from('user_profiles')
     .select('*')
     .eq('user_id', userId)
-    .single();
+    .maybeSingle();
 
   if (error) return null;
   return data as UserProfile;

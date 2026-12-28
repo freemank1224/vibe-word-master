@@ -1,5 +1,6 @@
 import type { InputSession, WordEntry } from '../types.ts';
 import { normalizeReviewState } from './reviewScheduler.ts';
+import { insertionOrigin, readWordOrigin } from './wordOrigin.ts';
 
 export type SyncStatus = 'synced' | 'pending' | 'syncing' | 'failed' | 'conflict';
 export interface SessionWithSync extends InputSession {
@@ -64,7 +65,7 @@ export function sessionWordContentKey(word: WordEntry): string {
 
 export function newWordRow(userId: string, sessionId: string, word: WordEntry) {
   return {
-    ...wordMetadata(word), ...(word.planetManual ? { planet_manual: true } : {}), id: word.id, user_id: requireBackupOwner(userId), session_id: sessionId,
+    ...wordMetadata(word), ...insertionOrigin(word), id: word.id, user_id: requireBackupOwner(userId), session_id: sessionId,
     created_at: new Date(word.timestamp).toISOString(),
     // Initial learning state is provided by DB defaults, then journal replay.
   };
@@ -76,7 +77,7 @@ export function mapCloudWord(row: Record<string, unknown>, imageUrl: string | nu
     throw new Error('云端单词缺少身份字段。');
   }
   return {
-    id: row.id, text: row.text, sessionId: row.session_id, ...(row.planet_manual === true ? { planetManual: true } : {}),
+    id: row.id, text: row.text, sessionId: row.session_id, ...readWordOrigin(row),
     timestamp: new Date(String(row.created_at)).getTime(),
     correct: row.correct === true, tested: row.tested === true,
     error_count: finiteNumber(row.error_count), consecutive_correct: finiteNumber(row.consecutive_correct),

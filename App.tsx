@@ -1,9 +1,13 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { getCachedProfile, getProfile, saveProfileCache, type UserProfile } from './services/profileService';
 import { supabase, isSupabaseConfigured } from './lib/supabaseClient';
 import { familyPart, familyTitle, forFamilyTest, formKey, groupSavedFamilies, lookupFamilies, rolesOf, savedFamily, type FamilyPlan, type FamilyIndex } from './services/wordFamilyStudy';
 import type { WordFamily, WordFamilyRef } from './services/wordFamilyTypes';
 import { carouselWindow } from './utils/carouselWindow';
 import { createLazyFeature } from './components/LazyFeature';
+import type { DialogueRoundScore, DialogueSettings } from './features/dialogue/types';
+import { clearDialogueSettings, restoreDialogueSettings, saveDialogueSettings, watchDialogueSettings } from './features/dialogue/localSettings';
+import { startDialogueMemorySync, type DialogueMemorySyncStatus } from './features/dialogue/memorySync';
 import { fetchUserData, fetchUserLearningProgress, invalidateUserDataReads, fetchUserStats, saveSessionData, modifySession, updateWordStatus, updateWordStatusV2, deleteSessions, deleteWordsByIds, fetchUserAchievements, saveUserAchievement, DeleteProgress, recordPuzzleGameRound } from './services/dataService';
 import { createSessionIdentity, type SessionIdentity } from './services/sessionCreation';
 import { resolveStatsUpdate, compareVersions, mergeStats } from './utils/versionMerge';
@@ -68,12 +72,11 @@ import { DailyCompanion } from './components/DailyCompanion';
 import { GuidedWordEntry, HomeTour, type TourAction, type TourPreview } from './components/HomeTour';
 import { initialTour, savedTourBatch, type TourState } from './utils/homeWelcome';
 import { useLocalMonsterDay } from './hooks/useLocalMonsterDay';
-import { DailyReviewReminder, ReviewBadge } from './components/DailyReviewReminder';
+import { DailyReviewReminder } from './components/DailyReviewReminder';
 import { createReviewReminderHistory, shouldShowDailyReviewReminder } from './utils/dailyReviewReminder';
 import { useT } from './hooks/useT';
 import { wordMeaningForLanguage } from './utils/wordMeaningLocale';
 import { normalizeChineseMeaning } from './utils/chineseMeaning';
-import GlobalChampionBanner from './components/GlobalChampionBanner';
 
 const WordFamilyDialog = createLazyFeature(() => import('./components/WordFamilyDialog'), '词形对照', true);
 const Auth = createLazyFeature(() => import('./components/Auth'), '登录');
@@ -81,6 +84,8 @@ const PasswordReset = createLazyFeature(() => import('./components/PasswordReset
 const PasswordForgotRequest = createLazyFeature(() => import('./components/PasswordForgotRequest'), '找回密码');
 const WatchaCallback = createLazyFeature(() => import('./components/WatchaCallback'), '账号授权');
 const TestModeV2 = createLazyFeature(() => import('./components/TestModeV2'), '普通测验');
+const DialogueTest = createLazyFeature(() => import('./features/dialogue/DialogueTest'), '情景对话');
+const DialogueApiSettings = createLazyFeature(() => import('./features/dialogue/ApiSettings'), 'LLM API 设置', true);
 const PuzzleGameMode = createLazyFeature(() => import('./components/PuzzleGameMode'), '九宫格游戏');
 const AccountPanel = createLazyFeature(() => import('./components/AccountPanel').then(module => ({ default: module.AccountPanel })), '个人中心', true);
 const AdminConsole = createLazyFeature(() => import('./components/AdminConsole').then(module => ({ default: module.AdminConsole })), '管理面板', true);
@@ -147,7 +152,7 @@ const Tooltip: React.FC<TooltipProps> = ({ content, children, className = '' }) 
                                     );
                                 };
 
-type TestConfig = ClassicTestConfig | { kind: 'PUZZLE' };
+type TestConfig = ClassicTestConfig | { kind: 'PUZZLE' } | { kind: 'DIALOGUE' };
 
 type EditableWord = {
   tempId: string;
@@ -215,7 +220,7 @@ const activatePanelFromKeyboard = (event: React.KeyboardEvent<HTMLElement>) => {
 
 const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLanding = false, entryHash }) => {
   const t = useT();
-  const { isZh, language, toggleLanguage, setPreviewLanguage } = useLanguage();
+  const { isZh, language, setPreviewLanguage } = useLanguage();
   const localeRef = useRef(isZh);
   localeRef.current = isZh;
   const copy = useCallback((en: string, zh: string) => localeRef.current ? zh : en, []);
@@ -402,6 +407,12 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
   // Test Mode Configuration State
   const [testConfig, setTestConfig] = useState<TestConfig | null>(null);
   const [showQuickTestModal, setShowQuickTestModal] = useState(false);
+  // Personal credentials stay in this account's browser. Only learning events are synced.
+  const [rememberDialogue, setRememberDialogue] = useState(false);
+  const [providerRevision, setProviderRevision] = useState(0);
+  const [memoryStatus, setMemoryStatus] = useState<DialogueMemorySyncStatus>('syncing');
+  const [dialogueSettings, setDialogueSettings] = useState<DialogueSettings | null>(null);
+  const [apiDialog, setApiDialog] = useState<'home' | 'dialogue' | null>(null);
   // Monster Surf and Puzzle use a separate picker from the classic test ranges.
   const [showGamePickerModal, setShowGamePickerModal] = useState(false);
   
@@ -495,6 +506,8 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
   const [unlockedAchievements, setUnlockedAchievements] = useState<Set<string>>(new Set());
   const [achievementQueue, setAchievementQueue] = useState<{ achievement: Achievement; coinsAwarded: number }[]>([]);
   const [isReconciled, setIsReconciled] = useState(false);
+  const [accountProfile, setAccountProfile] = useState<UserProfile | null>(null);
+  const profileRequest = useRef(0);
   const [showAccountPanel, setShowAccountPanel] = useState(false);
   const [tour, setTour] = useState<TourState>(null);
   const tourOpen = tour !== null;
@@ -515,7 +528,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
   const [dailyRewardSettled, setDailyRewardSettled] = useState(false);
   const [loginReviewDay, setLoginReviewDay] = useState(getShanghaiDateString);
   const [reviewReminderOwner, setReviewReminderOwner] = useState<string | null>(null);
-  const reviewBadgeRef = useRef<HTMLButtonElement>(null);
+  const accountButtonRef = useRef<HTMLButtonElement>(null);
   const reviewHistoryRef = useRef(createReviewReminderHistory(() => window.localStorage));
   const [pendingCoinReward, setPendingCoinReward] = useState<{ amount: number; source: 'quiz' | 'puzzle' | 'word_strike' | 'achievement_bonus'; navigateAfter?: boolean } | null>(null);
 
@@ -631,7 +644,14 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
     const applySession = (nextSession: any) => {
       if (!alive) return;
       const nextUserId = nextSession?.user?.id || null;
-      if (authUserIdRef.current !== nextUserId) {
+      const previousId = authUserIdRef.current;
+      if (!nextUserId || previousId !== nextUserId) {
+        const restored = restoreDialogueSettings(nextUserId, previousId);
+        setDialogueSettings(restored);
+        setRememberDialogue(!!restored);
+        setApiDialog(null);
+      }
+      if (previousId !== nextUserId) {
         const entryUrl = new URL(window.location.href);
         const directAdd = entryUrl.searchParams.get('mode') === 'add';
         setTour(initialTour(nextSession?.user, directAdd));
@@ -640,6 +660,8 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
         definitionBackfillControllerRef.current?.abort();
         invalidateUserDataReads();
         authUserIdRef.current = nextUserId;
+        const cached = nextUserId ? getCachedProfile(nextUserId) : null;
+        setAccountProfile(cached && cached.user_id === nextUserId ? cached : null);
         refreshRequestRef.current++;
         authIdentityRevisionRef.current++;
         balanceReqSeqRef.current++;
@@ -648,6 +670,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
         setDailyRewardSettled(false); setReviewReminderOwner(null); setLoginReviewDay(getShanghaiDateString());
         setConflictModal(null); setConflictChoice(null); setSyncingSessionId(null); setPendingSyncCount(0);
         setPlannedFamily(null); setEditingSessionId(null); setTestConfig(null); setShowQuickTestModal(false); setShowGamePickerModal(false);
+        setMemoryStatus('syncing');
         setShowDeleteConfirm(false); setIdsToDelete([]); setDeleteProgress(null); setIsDeleting(false);
         setSelectedDashboardSessionIds(new Set()); setHighlightRecentSessions(false);
         setUnlockedAchievements(new Set()); setAchievementQueue([]); setIsReconciled(false);
@@ -706,6 +729,36 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
   // the session object too, but must not restart requests or interrupt a test.
   const dataUserId = session?.user?.id ?? null;
   const dataIdentityRevision = authIdentityRevisionRef.current;
+
+  // Keep the banner and the drawer in sync. A save supersedes any pending read.
+  useEffect(() => {
+    if (!dataUserId) return;
+    const request = ++profileRequest.current;
+    void getProfile(dataUserId).then(profile => {
+      if (!profile || profile.user_id !== dataUserId || request !== profileRequest.current
+        || authIdentityRevisionRef.current !== dataIdentityRevision) return;
+      setAccountProfile(profile);
+      saveProfileCache(profile);
+    });
+    return () => { profileRequest.current++; };
+  }, [dataUserId, dataIdentityRevision]);
+
+  useEffect(() => {
+    if (!dataUserId) return;
+    const current = () => authUserIdRef.current === dataUserId && authIdentityRevisionRef.current === dataIdentityRevision;
+    const unwatch = watchDialogueSettings(dataUserId, saved => {
+      if (!current()) return;
+      setDialogueSettings(saved);
+      setRememberDialogue(!!saved);
+      setApiDialog(null);
+      // Drop requests bound to a key that another tab just cleared or changed.
+      setProviderRevision(n => n + 1);
+    });
+    const stop = startDialogueMemorySync(dataUserId, supabase, status => {
+      if (current()) setMemoryStatus(status);
+    });
+    return () => { unwatch(); stop(); };
+  }, [dataUserId, dataIdentityRevision]);
 
   useEffect(() => {
     if (!dataUserId) return;
@@ -883,7 +936,17 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
   }, [session?.user?.id, flushStatsQueue]);
 
   const handleLogout = async () => {
-    await supabase.auth.signOut();
+    if (!clearDialogueSettings() && rememberDialogue) {
+      showLocalizedNotification('Clear site data to remove saved API settings.', '浏览器阻止了清理，请清除本站数据以移除 API 配置。', 'warning');
+    }
+    setDialogueSettings(null);
+    setRememberDialogue(false);
+    setApiDialog(null);
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      showLocalizedNotification('Sign out failed. Please retry.', '退出登录失败，请重试。', 'error');
+      return;
+    }
     setWords([]);
     setSessions([]);
     setDailyStats({});
@@ -1016,27 +1079,30 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
   };
   
   const completedStatsRef = useRef(new Set<string>());
-  const updateLocalStats = async (summary: CompletedTestSummary) => {
+  const updateLocalStats = async (summary: CompletedTestSummary | DialogueRoundScore) => {
     const userId = session?.user?.id;
     if (!userId || authUserIdRef.current !== userId) throw new Error(copy("Please sign in to save test results.", "请登录后保存测试结果。"));
-    if (!summary.roundId || !summary.occurredAt) throw new Error(copy("The original test ID or timestamp is missing.", "测试结果缺少原始编号和时间。"));
-    if (!summary.results.length) return;
-    const roundKey = `${userId}:${summary.roundId}`;
+    const { occurredAt } = summary;
+    const { id, testCount, correctCount, points } = 'results' in summary ? {
+      id: summary.roundId, testCount: summary.results.length,
+      correctCount: summary.results.filter(result => result.correct).length, points: summary.totalScore,
+    } : { ...summary, id: `dialogue:${summary.mode}:${summary.id}` };
+    if (!id || !occurredAt) throw new Error(copy("The original test ID or timestamp is missing.", "测试结果缺少原始编号和时间。"));
+    if (!testCount) return;
+    const roundKey = `${userId}:${id}`;
     if (completedStatsRef.current.has(roundKey)) return;
-    const date = getShanghaiDateString(summary.occurredAt);
-    const correctCount = summary.results.filter(result => result.correct).length;
+    const date = getShanghaiDateString(occurredAt);
     // Persist before any request or optimistic UI. The same ID is used for every retry and reward.
     const added = await enqueuePendingSync({
-      id: summary.roundId, userId, date, timestamp: summary.occurredAt,
-      testCount: summary.results.length, correctCount, points: summary.totalScore,
+      id, userId, date, timestamp: occurredAt, testCount, correctCount, points,
       expectedVersion: dailyStats[date]?.version ?? 0,
     });
     completedStatsRef.current.add(roundKey);
     if (authUserIdRef.current !== userId) return;
     if (added) setDailyStats(prev => {
       const current = prev[date] || { date, total: 0, correct: 0, points: 0 };
-      return { ...prev, [date]: { ...current, total: current.total + summary.results.length,
-        correct: current.correct + correctCount, points: (current.points || 0) + summary.totalScore } };
+      return { ...prev, [date]: { ...current, total: current.total + testCount,
+        correct: current.correct + correctCount, points: (current.points || 0) + points } };
     });
     setPendingSyncCount(getPendingSyncCount(userId));
     void flushStatsQueue(userId);
@@ -1832,10 +1898,20 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
     setMode('TEST');
   };
 
+  const openDialogue = () => {
+    setShowQuickTestModal(false);
+    setTestConfig({ kind: 'DIALOGUE' });
+    setMode('TEST');
+    window.scrollTo(0, 0);
+  };
+  const closeDialogue = () => {
+    setTestConfig(null);
+    setMode('DASHBOARD');
+  };
   const reviewDay = getShanghaiDateString(reviewClock);
   const visibleSaveNotice = saveNotice?.userId === dataUserId ? saveNotice : null;
   const visibleDailyLoginReward = mode === 'TEST' ? null : dailyLoginReward;
-  const allowPopups = !visibleSaveNotice && !tourOpen && !showQuickTestModal && !showGamePickerModal;
+  const allowPopups = !visibleSaveNotice && !tourOpen && !showQuickTestModal && !showGamePickerModal && !apiDialog && !showAccountPanel && !showGlobalLeaderboard;
   const monster = useLocalMonsterDay();
   const tourBatch = tour && typeof tour === 'object' ? savedTourBatch(tour, visibleWords) : null;
   const tourSelection = tourBatch?.count ? new Set([tourBatch.sessionId]) : selectedDashboardSessionIds;
@@ -1945,6 +2021,10 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
       );
   }
 
+  const accountName = accountProfile?.username?.trim() || session.user.email?.split('@')[0] || copy('My profile', '个人信息');
+  const accountDue = mode === 'DASHBOARD' ? dueWords.length : 0;
+  const profileOpen = showAccountPanel || tourPreview === 'profile';
+
   return (
     <div className="min-h-screen flex flex-col font-body overflow-x-hidden relative bg-charcoal">
 
@@ -1975,7 +2055,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
 
       {/* ✅ NEW (Phase C): Pending Sync Queue Indicator */}
       {pendingSyncCount > 0 && (
-        <div className="fixed top-4 right-4 z-[150] px-4 py-2 rounded-lg shadow-lg bg-yellow-500/90 border border-yellow-500 text-white flex items-center gap-2 animate-in slide-in-from-right-4 fade-in duration-300">
+        <div className="fixed top-[4.5rem] right-4 z-40 px-4 py-2 rounded-lg shadow-lg bg-yellow-500/90 border border-yellow-500 text-white flex items-center gap-2 animate-in slide-in-from-right-4 fade-in duration-300">
           <span className="material-symbols-outlined text-lg">sync_problem</span>
           <span className="text-sm font-medium">
             {copy(`${pendingSyncCount} pending sync`, `${pendingSyncCount} 条待同步`)}
@@ -2156,9 +2236,6 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
           />
           <h1 lang="en" className="pl-16 font-headline text-3xl tracking-[0.02em] text-electric-blue">VOCAB MONSTER</h1>
         </div>
-        <div className="hidden md:flex flex-1 justify-center px-4 min-w-0">
-          <GlobalChampionBanner onOpen={() => { setHasOpenedGlobalLeaderboard(true); setShowGlobalLeaderboard(true); }} />
-        </div>
         <div className="flex items-center gap-4">
           {mode === 'DASHBOARD' && (
             <button
@@ -2172,45 +2249,30 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
               {copy('Dashboard tour', '首页导览')}
             </button>
           )}
-          <div className="flex shrink-0 items-center gap-2">
-            <CoinCounter balance={coinBalance} />
-            <button
-              type="button"
-              data-tour="language"
-              onClick={toggleLanguage}
-              aria-label={copy('Switch to Chinese', '切换到英文')}
-              className="inline-flex min-h-9 items-center justify-center whitespace-nowrap rounded-full border border-electric-blue/35 bg-electric-blue/5 px-3 text-sm font-semibold text-electric-blue transition-colors hover:bg-electric-blue/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-electric-blue"
-            >
-              <span lang="zh-CN" className="font-body">{isZh ? '切换英文' : '中文'}</span>
-            </button>
-          </div>
-          <ReviewBadge count={dueWords.length} disabled={mode !== 'DASHBOARD'} anchorRef={reviewBadgeRef} onClick={() => {
-            if (mode !== 'DASHBOARD' || !dailyRewardSettled || dailyLoginReward || pendingCoinReward || achievementQueue.length) return;
-            playCompanionSound('page');
-            reviewHistoryRef.current.markSeen(session.user.id, getShanghaiDateString());
-            setReviewReminderOwner(session.user.id);
-          }} />
-          <div
-            role="button" tabIndex={0} onKeyDown={activatePanelFromKeyboard}
-            className="hidden sm:flex items-center gap-2 text-xs font-mono text-text-dark cursor-pointer hover:text-white transition-colors group"
-            data-tour="account" onClick={() => setShowAccountPanel(true)}
+          <CoinCounter balance={coinBalance} />
+          <button
+            ref={accountButtonRef} type="button" data-tour="account"
+            aria-haspopup="dialog" aria-expanded={profileOpen}
+            aria-label={accountName + copy(', My profile', '，个人信息') + (accountDue ? copy(`, ${accountDue} words due`, `，${accountDue} 个词待复习`) : '')}
+            title={accountName + ' · ' + copy('My profile', '个人信息')}
+            onClick={() => setShowAccountPanel(true)}
+            className="inline-flex min-h-9 items-center gap-2 rounded-full border border-electric-blue/35 bg-electric-blue/5 pl-4 pr-2 text-sm font-semibold text-electric-blue transition-colors hover:bg-electric-blue/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-electric-blue"
           >
-            <span className="material-symbols-outlined text-sm group-hover:text-electric-blue transition-colors">cloud_done</span>
-            <span className="group-hover:underline underline-offset-4">{session.user.email}</span>
-          </div>
-          <button onClick={handleLogout} className="p-2 text-text-light hover:text-red-400 transition-colors" title={copy("Log out", "退出登录")}>
-            <span className="material-symbols-outlined">logout</span>
+            <bdi className="max-w-[12rem] truncate">{accountName}</bdi>
+            {accountDue > 0 && <span className="font-mono text-xs text-electric-green" title={copy('Words due', '待复习')}>{accountDue}</span>}
+            <span className="material-symbols-outlined text-lg" aria-hidden="true">chevron_right</span>
           </button>
         </div>
       </header>
 
-      <main className="flex-1 p-4 md:p-8 pt-20 md:pt-24 pb-12 md:pb-16 max-w-[1400px] mx-auto w-full relative z-10">
+      <main className={`flex-1 max-w-[1400px] mx-auto w-full relative z-10 ${mode === 'TEST' && testConfig?.kind === 'DIALOGUE' ? 'px-8 pt-20 pb-4 grid items-center' : 'p-4 md:p-8 pt-20 md:pt-24 pb-12 md:pb-16'}`}>
         {mode === 'DASHBOARD' && (
           <Dashboard
             planet={planet}
             planetUserId={session.user.id}
             key={session.user.id}
             tourOpen={tourOpen}
+            onOpenGlobal={() => { setHasOpenedGlobalLeaderboard(true); setShowGlobalLeaderboard(true); }}
             monster={monster} tourPreview={tourPreview}
             stats={getStats()}
             sessions={visibleSessions}
@@ -2269,7 +2331,17 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
           />
         )}
         {mode === 'TEST' && (
-          testConfig?.kind === 'PUZZLE' ? (
+          testConfig?.kind === 'DIALOGUE' ? (
+            <DialogueTest
+              key={'dialogue:' + session.user.id + ':' + providerRevision}
+              userId={session.user.id}
+              words={visibleWords}
+              settings={dialogueSettings}
+              onScore={updateLocalStats}
+              onConfigure={() => { closeDialogue(); setShowAccountPanel(true); setApiDialog('dialogue'); }}
+              onCancel={closeDialogue}
+            />
+          ) : testConfig?.kind === 'PUZZLE' ? (
             <PuzzleGameMode
               allWords={visibleWords}
               sessions={sessions}
@@ -2419,12 +2491,32 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
             </div>
         )}
 
+        {apiDialog && (
+          <DialogueApiSettings
+            key={'dialogue-settings:' + session.user.id}
+            initial={dialogueSettings}
+            initialRemember={rememberDialogue}
+            resume={apiDialog === 'dialogue'}
+            onClose={() => setApiDialog(null)}
+            onSave={(settings, remember) => {
+              if (authUserIdRef.current !== session.user.id) return false;
+              if (!saveDialogueSettings(session.user.id, settings, remember, rememberDialogue)) return false;
+              setDialogueSettings(settings);
+              setRememberDialogue(!!settings && remember);
+              setApiDialog(null);
+              if (apiDialog === 'dialogue' && settings) {
+                setShowAccountPanel(false);
+                openDialogue();
+              }
+              return true;
+            }}
+          />
+        )}
         {/* Quick Test Modal */}
         {showQuickTestModal && (
             <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[100] flex items-center justify-center p-6 animate-in fade-in duration-300">
                 <div className="bg-light-charcoal border border-mid-charcoal rounded-3xl p-8 max-w-md w-full shadow-2xl scale-in-center">
-                    <h3 className="text-3xl font-headline text-white mb-2 tracking-tight"><HoverTranslationText text="CHOOSE TEST RANGE" translation="选择测试范围" /></h3>
-                    <p className="text-text-dark font-body mb-8"><HoverTranslationText text="Select which words you want to practice right now." translation="选择你现在想练习的单词范围。" /></p>
+                    <h3 className="text-3xl font-headline text-white mb-5 tracking-tight">{copy('CHOOSE TEST MODE', '选择测试模式')}</h3>
                     
                     <div className="grid gap-4">
                         <button
@@ -2478,7 +2570,14 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
                             <span className="text-xs opacity-50 font-body group-hover:text-charcoal/70"><HoverTranslationText text={`A comprehensive test of all ${visibleWords.length} words in your vault.`} translation={`对你词库中的全部 ${visibleWords.length} 个单词进行综合测试。`} /></span>
                         </button>
 
-                        {/* Games have their own GAME MODE picker. */}
+                        <button
+                            onClick={openDialogue}
+                            className="bg-mid-charcoal hover:bg-electric-blue hover:text-charcoal transition-all p-6 rounded-2xl flex flex-col items-start gap-1 group text-left"
+                        >
+                            <span className="text-sm font-mono text-electric-blue group-hover:text-charcoal uppercase tracking-widest">AI · {copy('Listening', '听力练习')}</span>
+                            <span className="text-xl font-headline">{copy('SCENE DIALOGUE', '情景对话')}</span>
+                            <span className="text-xs font-body text-text-light group-hover:text-charcoal">{copy('Smart selection from your whole library. Fill a gap or write a sentence.', '从全部词库智能选词，听对话填词或默写整句。')}</span>
+                        </button>
 
                         <button
                             onClick={() => setShowQuickTestModal(false)}
@@ -2501,8 +2600,8 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
         )}
         
         {allowPopups && mode === 'DASHBOARD' && reviewReminderOwner === session.user.id && dueWords.length > 0 && !dailyLoginReward && !pendingCoinReward && (
-          <DailyReviewReminder count={dueWords.length} anchorRef={reviewBadgeRef}
-            onClose={() => { setReviewReminderOwner(null); reviewBadgeRef.current?.focus(); }}
+          <DailyReviewReminder count={dueWords.length} anchorRef={accountButtonRef}
+            onClose={() => { setReviewReminderOwner(null); accountButtonRef.current?.focus(); }}
             onStart={() => {
               setReviewReminderOwner(null);
               handleStartTestFromLibrary(adaptiveWordSelector.calculateQueue(visibleWords, dueWords, 12).map(word => word.id));
@@ -2548,14 +2647,38 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
         <HomeTour key={session.user.id} monster={monster} preview={setTourPreview}
           batch={tourBatch} hasWords={visibleWords.length > 0} selectedCount={tourSelection.size} finish={finishTour} />
       )}
-      {(showAccountPanel || tourPreview === 'profile') && session && (
+      {profileOpen && session && (
         <AccountPanel
+          key={'account:' + session.user.id}
           user={session.user}
+          profile={accountProfile}
+          accountName={accountName}
+          onProfileSaved={updated => {
+            if (updated.user_id !== authUserIdRef.current || dataIdentityRevision !== authIdentityRevisionRef.current) return;
+            profileRequest.current++;
+            setAccountProfile(updated);
+            saveProfileCache(updated);
+          }}
           words={visibleWords}
           sessions={visibleSessions}
           dailyStats={dailyStats}
           persistedUnlocks={unlockedAchievements}
-          onClose={() => setShowAccountPanel(false)}
+          onClose={() => {
+            setShowAccountPanel(false);
+            requestAnimationFrame(() => accountButtonRef.current?.focus({ preventScroll: true }));
+          }}
+          dueCount={accountDue}
+          onReview={() => {
+            setShowAccountPanel(false);
+            playCompanionSound('page');
+            reviewHistoryRef.current.markSeen(session.user.id, getShanghaiDateString());
+            setReviewReminderOwner(session.user.id);
+          }}
+          memoryStatus={memoryStatus}
+          apiDialogOpen={!!apiDialog}
+          apiConfigured={!!dialogueSettings}
+          apiRemembered={rememberDialogue}
+          onConfigureApi={() => setApiDialog('home')}
           onLogout={() => {
               handleLogout();
               setShowAccountPanel(false);
@@ -3028,6 +3151,7 @@ const dashboardTitleArtwork = {
 const Dashboard: React.FC<{
   planet: PlanetPlaySession;
   planetUserId: string;
+  onOpenGlobal: () => void;
   monster: number; tourPreview?: TourPreview; tourOpen: boolean;
   stats: Record<string, DayStats>,
   sessions: InputSession[],
@@ -3047,7 +3171,7 @@ const Dashboard: React.FC<{
   highlightRecentSessions?: boolean,
   onDismissRecentSessionsHighlight?: () => void,
   persistedUnlocks?: Set<string>,
-}> = ({ planet, planetUserId, monster, tourPreview, tourOpen, stats, sessions, words, cachedImageDataUrls = {}, selectedSessionIds, onToggleSessionSelect, onStartInput, onStartTest, onStartEdit, onOpenLibrary, onQuickTest, onOpenGamePicker, onDeleteSessions, onManualSync, syncingSessionId, highlightRecentSessions = false, onDismissRecentSessionsHighlight, persistedUnlocks }) => {
+}> = ({ planet, planetUserId, onOpenGlobal, monster, tourPreview, tourOpen, stats, sessions, words, cachedImageDataUrls = {}, selectedSessionIds, onToggleSessionSelect, onStartInput, onStartTest, onStartEdit, onOpenLibrary, onQuickTest, onOpenGamePicker, onDeleteSessions, onManualSync, syncingSessionId, highlightRecentSessions = false, onDismissRecentSessionsHighlight, persistedUnlocks }) => {
   const { isZh } = useLanguage();
   const tr = (en: string, zh: string) => isZh ? zh : en;
   const t = useT();
@@ -3256,7 +3380,7 @@ const Dashboard: React.FC<{
                 </span>
               </h2>
             ) : (
-              <h2 className="text-7xl sm:text-9xl font-headline text-electric-blue leading-tight mb-4 relative z-10">
+              <h2 className="text-7xl sm:text-9xl lg:text-[min(8.2vw,7.25rem)] font-headline text-electric-blue leading-tight mb-4 relative z-10">
                 VOCAB<br />MONSTER
               </h2>
             )}
@@ -3277,7 +3401,7 @@ const Dashboard: React.FC<{
 
           {selectedSessionIds.size > 0 ? (
              <button
-                data-tour="test" onClick={() => onStartTest(Array.from(selectedSessionIds))}
+                data-tour="test" onClick={onQuickTest}
                 className="bg-electric-blue text-charcoal font-headline text-2xl md:text-3xl py-7 md:py-8 px-4 rounded-2xl hover:bg-white transition-all transform hover:-translate-y-1 hover:shadow-[0_0_20px_rgba(0,240,255,0.4)] flex items-center justify-center gap-4 animate-in fade-in"
              >
                 <span className="material-symbols-outlined text-4xl">checklist</span>
@@ -3483,7 +3607,7 @@ const Dashboard: React.FC<{
       <div className="lg:col-span-4 flex flex-col gap-4">
         <CalendarPlanetCard key={planetUserId} userId={planetUserId} onStudy={onQuickTest} planet={planet} stats={stats} tourOpen={tourOpen} previewPlanet={tourPreview === 'planet'} />
 
-        <LeaderboardPanel stats={stats} words={words} tourFace={tourPreview === 'puzzle' ? true : tourPreview === 'ranking' ? false : undefined} />
+        <LeaderboardPanel onOpenGlobal={onOpenGlobal} tourOpen={tourOpen} tourFace={tourPreview === 'puzzle' ? true : tourPreview === 'ranking' ? false : undefined} />
 
         <AchievementsPanel words={words} sessions={sessions} dailyStats={stats} persistedUnlocks={persistedUnlocks} className="flex-1" />
       </div>
@@ -4862,7 +4986,7 @@ const InputMode: React.FC<{
     setIsSaving(true);
     setSaveFailed(false);
     try {
-      saveIdentity.current ??= createSessionIdentity(userId);
+      saveIdentity.current ??= createSessionIdentity(userId, !plannedFamily);
       const result = await onComplete(currentWords, deletedIds, saveIdentity.current);
       if (result !== 'retry') return;
     } catch (error) {

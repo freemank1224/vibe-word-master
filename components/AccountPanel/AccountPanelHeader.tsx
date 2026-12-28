@@ -1,5 +1,4 @@
 import React from 'react';
-import { HoverTranslationText } from '../HoverTranslationText';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { useT } from '../../hooks/useT';
 
@@ -24,7 +23,7 @@ export const AccountPanelHeader: React.FC<AccountPanelHeaderProps> = ({
   const displayName = username || email;
 
   return (
-    <div className="p-8 border-b border-mid-charcoal flex justify-between items-center bg-light-charcoal/30">
+    <div className="px-7 py-6 border-b border-mid-charcoal flex justify-between items-center bg-light-charcoal/30">
       <div className="flex items-center gap-4">
         {/* Avatar */}
         <div className="relative group">
@@ -55,7 +54,7 @@ export const AccountPanelHeader: React.FC<AccountPanelHeaderProps> = ({
 
         <div>
           <h2 className="text-white font-headline text-2xl tracking-widest">
-            <HoverTranslationText text="MONSTER INFO" translation="怪兽信息" />
+            {isZh ? '个人信息' : 'My profile'}
           </h2>
           <div className="flex items-center gap-2">
             <p className="text-text-dark font-mono text-sm truncate max-w-[180px]">
@@ -71,6 +70,9 @@ export const AccountPanelHeader: React.FC<AccountPanelHeaderProps> = ({
               </button>
             )}
           </div>
+          {username && email && username !== email && (
+            <p className="text-text-dark font-mono text-xs truncate max-w-[235px]" title={email}>{email}</p>
+          )}
         </div>
       </div>
 

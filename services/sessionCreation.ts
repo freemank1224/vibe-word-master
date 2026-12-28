@@ -17,7 +17,7 @@ export type SessionCreation = {
 };
 
 /** One editor instance owns the IDs even when both the request and local backup fail. */
-export function createSessionIdentity(userId: string) {
+export function createSessionIdentity(userId: string, addWordsEntry = true) {
   const id = crypto.randomUUID();
   const timestamp = Date.now();
   const wordIds = new Map<string, string>();
@@ -33,7 +33,7 @@ export function createSessionIdentity(userId: string) {
         wordIds.set(draft.tempId, wordId);
         words.push({
           id: wordId, sessionId: id, timestamp, text: draft.text,
-          language: draft.language || 'en', tags: ['Custom'], planetManual: true,
+          language: draft.language || 'en', tags: ['Custom'], planetManual: true, addWordsEntry,
           definition_cn: draft.definition_cn || null, definition_en: draft.definition_en || null,
           meaning_options: draft.meaning_options ?? [], selected_meaning_key: draft.selected_meaning_key ?? null,
           correct: false, tested: false, error_count: 0, last_tested: null, best_time_ms: null,

@@ -13,6 +13,7 @@ export interface WordEntry {
   id: string;
   text: string;
   planetManual?: boolean; // Provenance of a word created through the manual editor.
+  addWordsEntry?: boolean; // Created in a fresh Add Words batch, excluding edits and planned drills.
   timestamp: number; // Date.now() when added
   sessionId: string;
   correct: boolean;
@@ -72,7 +73,7 @@ export interface CompletedTestSummary {
   slowestWordTimeMs: number | null;
 }
 
-export type TestModeKind = 'CLASSIC' | 'PUZZLE' | 'STRIKE' | 'ORBIT';
+export type TestModeKind = 'CLASSIC' | 'PUZZLE' | 'STRIKE' | 'ORBIT' | 'DIALOGUE';
 
 export type PuzzleGamePhase = 'INTRO' | 'PREPARING' | 'READY' | 'COUNTDOWN' | 'PLAYING' | 'REVIEW' | 'RESULT';
 
@@ -214,7 +215,7 @@ export interface DayStats {
   date: string; // YYYY-MM-DD
   total: number;
   correct: number;
-  /** @deprecated points field is deprecated for UI display (kept for backward compatibility). Accuracy now uses correct/total calculation only. */
+  /** Session scores earned in tests. Daily ranking points are settled separately. */
   points?: number;
   is_frozen?: boolean; // Whether this day's stats are frozen (immutable)
   version?: number; // Version number for optimistic locking (Phase B)
@@ -260,10 +261,11 @@ export interface LeaderboardEntry {
   user_id: string;
   rank_position: number;
   total_score: number;
-  test_count_score: number;
-  new_words_score: number;
-  accuracy_score: number;
-  difficulty_score: number;
+  /** Older versions of get_leaderboard return only the total and activity counts. */
+  test_count_score?: number;
+  new_words_score?: number;
+  accuracy_score?: number;
+  difficulty_score?: number;
   tests_completed: number;
   new_words_added: number;
   accuracy_rate: number;
@@ -320,21 +322,7 @@ export interface CurrentUserRanking {
  * Derived from wordLearningConfig.ts
  */
 export interface LeaderboardConfig {
-  weights: {
-    testCount: number;
-    newWords: number;
-    accuracy: number;
-    difficulty: number;
-  };
-  normalization: {
-    testCountCap: number;
-    newWordsCap: number;
-    difficultyCap: number;
-  };
-  qualification: {
-    minTestsPerDay: number;
-    minAccuracy: number;
-  };
+  points: { perManualWord: number; dailyWordLimit: number; manualOnlySince: string };
   display: {
     topRankCount: number;
     includeSelf: boolean;

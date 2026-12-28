@@ -27,7 +27,7 @@ type Section = typeof sections[number][0];
 
 const records = [
   ['calendar', '日历', 'Calendar', '哪天练得最棒？回到首页，把鼠标停在有颜色的日期上，看看那天练了几个词、答对多少。', 'Which day was your best? Back on the dashboard, hover over a colored date to see how many words you tried and got right.'],
-  ['ranking', '测试榜', 'Test scores', '看看今天的测试积分排第几。点榜名，翻到游戏榜。', 'See where your test points put you today. Click the title to flip to game scores.'],
+  ['ranking', '积分榜', 'Daily points', '手动添加新词或测试得分就能上榜。词库导入不计分。每 5 秒自动翻面，点榜名也能切换。', 'Earn points by adding words manually or taking tests. Imports give no points. The card flips every 5 seconds or when you click its title.'],
   ['puzzle', '游戏榜', 'Game scores', '看看字谜高手们的成绩。切换日期，还能对比单日榜和历史总榜。', 'Meet the puzzle champions. Pick a date or check the all-time standings.'],
   ['achievements', '成就', 'Badges', '下一枚徽章还差几步？到成就里看看解锁进度。', 'How close are you to your next badge? Check your progress in Achievements.'],
 ] as const;
@@ -90,7 +90,7 @@ export function HomeTour({ monster, preview, batch, hasWords, selectedCount, fin
   const recordKey = records[record][0];
   const face = section === 'planet' ? 'planet'
     : section === 'progress' && (recordKey === 'ranking' || recordKey === 'puzzle') ? recordKey
-    : section === 'settings' && setting === 'profile' ? 'profile' : undefined;
+    : section === 'settings' && setting !== 'account' ? 'profile' : undefined;
   const target = batch ? (saved ? 'test' : 'add')
     : section === 'progress' ? (recordKey === 'puzzle' ? 'ranking' : recordKey)
     : section === 'settings' ? setting : section;
@@ -226,7 +226,7 @@ export function HomeTour({ monster, preview, batch, hasWords, selectedCount, fin
             <div className="tour-options">{records.map(([key, cn, en], index) =>
               <button key={key} aria-pressed={record === index} onClick={() => setRecord(index)}>{t(cn, en)}</button>)}</div>
             <p aria-live="polite">{t(records[record][3], records[record][4])}</p>
-            {recordKey === 'calendar' && <p className="tour-tip">{t('右上角出现小闹钟时，点开「今日复习」，趁还没忘再练一组。', 'When the clock appears at the top right, open Your Daily Review to revisit words before they fade.')}</p>}
+            {recordKey === 'calendar' && <p className="tour-tip">{t('右上角用户名旁的绿色数字是待复习词数。点击用户名，选择「今日复习」再练一组。', 'The green number next to your username shows how many words are due. Click your username and choose Daily review.')}</p>}
           </>
         ) : (
           <>
@@ -240,8 +240,8 @@ export function HomeTour({ monster, preview, batch, hasWords, selectedCount, fin
               }}>{previewLabel}</button>
             </div>
             <p aria-live="polite">{setting === 'language'
-              ? t('右上角可以切换网站语言。这里仅供预览，离开这一页就会恢复。', 'Use the button at the top right to switch languages. This preview resets when you leave this section.')
-              : t('点右上角邮箱，换头像、改昵称。想看看正确率、调整智能选词和朗读设置，也来这里。', 'Click your email to change your avatar or nickname, check accuracy, and adjust smart selection and speech settings.')}</p>
+              ? t('在「个人信息」里切换界面语言。这里仅供预览，离开这一页就会恢复。', 'Switch languages in My profile. This preview resets when you leave this section.')
+              : t('点击右上角的用户名，打开右侧个人信息面板。你可以换头像、切换语言、配置 LLM API，也能查看学习摘要的同步状态。', 'Click your username at the top right to open your profile. Change your avatar or language, set up the dialogue LLM API and check sync status.')}</p>
           </>
         )}
 

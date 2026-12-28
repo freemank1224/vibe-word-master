@@ -52,6 +52,21 @@ test('session and word IDs survive a retry and a reordered draft without saving 
   assert.notEqual(createSessionIdentity('alice').prepare(input).session.id, draft.session.id);
   assert.equal('imageBase64' in draft.words[0], false);
   assert.deepEqual(draft.words[0].meaning_options, input[0].meaning_options);
+  assert.ok(draft.words.every(word => word.addWordsEntry === true && word.planetManual === true));
+  assert.ok(retry.words.every(word => word.addWordsEntry === true));
+});
+
+test('planned drills remain manual but never become Add Words credits on queued retry', async () => {
+  const { io, saved } = fixture();
+  const identity = createSessionIdentity('alice', false);
+  const queued = JSON.parse(JSON.stringify(identity.prepare(input)));
+  await saveNewSession(queued, false, io);
+  assert.equal(saved.size, input.length);
+  for (const word of saved.values()) {
+    assert.equal(word.planetManual, true);
+    assert.equal(word.addWordsEntry, false);
+  }
+  assert.ok(identity.prepare(input).words.every(word => word.addWordsEntry === false));
 });
 
 test('response lost after session insert reuses the pending IDs and completes just once', async () => {
@@ -65,6 +80,7 @@ test('response lost after session insert reuses the pending IDs and completes ju
   await saveNewSession(queued, true, io);
   assert.deepEqual([...sessions], [draft.session.id]);
   assert.deepEqual([...saved.keys()], draft.words.map(w => w.id));
+  assert.ok([...saved.values()].every(word => word.addWordsEntry === true));
   assert.equal(calls.filter(c => c === 'words').length, 1);
 });
 

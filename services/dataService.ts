@@ -1,3 +1,4 @@
+import { notifyLearningPointsChanged } from './globalLeaderboard';
 
 import { supabase } from '../lib/supabaseClient';
 import {
@@ -21,6 +22,7 @@ import {
 import { libraryTagBatches, summarizeLibrarySessions } from './librarySessions.ts';
 import { resolveMissingImageUrls } from './imageLibrary.ts';
 import { saveNewSession, type SessionCreation } from './sessionCreation.ts';
+import { insertionOrigin, insertWithOriginFallback, readWordOrigin } from './wordOrigin.ts';
 import { requiresMeaningOptions } from './manualWordMeanings.ts';
 import { compressToWebP } from '../utils/imageUtils';
 import { aiService } from './ai';
@@ -181,6 +183,7 @@ const loadUserData = async (userId: string, { assertCurrent }: UserReadContext) 
 
   const words: WordEntry[] = (wordsData || []).map((w: any) => ({
     ...mapWordLearningProgress(w),
+    ...readWordOrigin(w),
     text: w.text,
     timestamp: new Date(w.created_at).getTime(),
     sessionId: w.session_id,
@@ -207,11 +210,7 @@ const loadUserData = async (userId: string, { assertCurrent }: UserReadContext) 
 export const fetchUserData = (userId: string) => readForCurrentIdentity(context => loadUserData(userId, context));
 
 async function insertManualWords(rows: Record<string, unknown>[]) {
-  const write = (items: Record<string,unknown>[]) => supabase.from('words').insert(items).select();
-  const result = await write(rows);
-  if (!result.error || !['42703','PGRST204'].includes(result.error.code) ||
-      !result.error.message.includes('planet_manual')) return result;
-  return write(rows.map(({ planet_manual: _source, ...original }) => original));
+  return insertWithOriginFallback(rows, items => supabase.from('words').insert(items).select());
 }
 
 /** Use exactly the same reserved IDs online and when resuming a queued creation. */
@@ -272,7 +271,7 @@ export const saveSessionData = async (
         id: w.id, user_id: userId, session_id: session.id, text: w.text, language: w.language || 'en',
         definition_cn: w.definition_cn, definition_en: w.definition_en,
         meaning_options: w.meaning_options ?? [], selected_meaning_key: w.selected_meaning_key,
-        planet_manual: true, tags: w.tags,
+        ...insertionOrigin({ planetManual: true, addWordsEntry: w.addWordsEntry }), tags: w.tags,
         ...(mode !== 'online' && { created_at: new Date(w.timestamp).toISOString() }),
       }));
       await assertOwner();
@@ -286,6 +285,7 @@ export const saveSessionData = async (
       return data ?? [];
     },
   });
+  if (creation.words.some(w => w.addWordsEntry)) notifyLearningPointsChanged();
   if (mode === 'online' && wordsData.length) triggerPronunciationBatch(wordsData);
   return { wordsData };
 };
@@ -354,7 +354,7 @@ export const modifySession = async (
               definition_en: w.definition_en || null,
               meaning_options: w.meaning_options || [],
               selected_meaning_key: w.selected_meaning_key || null,
-                planet_manual: true,
+                planet_manual: true, add_words_entry: false,
                 tags: [libraryTag]
             });
         }
@@ -511,7 +511,9 @@ export const recordTestAndSyncStats = async (
   });
   // Retrying a non-idempotent legacy RPC can award a completed test twice.
   if (error) throw new Error(`统计记录仍待同步：${error.message}`);
-  return parseTestStatsReceipt(data, item);
+  const receipt = parseTestStatsReceipt(data, item);
+  notifyLearningPointsChanged();
+  return receipt;
 };
 
 /**

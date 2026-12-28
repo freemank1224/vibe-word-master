@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { RankHistoryEntry } from '../types';
 import { useLanguage } from '../contexts/LanguageContext';
+import { formatPoints } from '../utils/dailyPoints';
 import { HoverTranslationText } from './HoverTranslationText';
 
 interface RankHistoryChartProps {
@@ -192,7 +193,7 @@ export const RankHistoryChart: React.FC<RankHistoryChartProps> = ({
                 <title>
                   {new Date(point.entry.rank_date).toLocaleDateString(isZh ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric' })}
                   {'\n'}{isZh ? '排名：' : 'Rank:'} #{point.entry.rank_position}
-                  {'\n'}{isZh ? '得分：' : 'Score:'} {Math.round(point.entry.total_score)}
+                  {'\n'}{isZh ? '得分：' : 'Score:'} {formatPoints(point.entry.total_score)}
                   {'\n'}{isZh ? '百分位：' : 'Percentile:'} {point.entry.percentile}%
                 </title>
               </circle>

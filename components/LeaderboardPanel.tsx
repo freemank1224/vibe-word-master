@@ -1,28 +1,24 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { supabase } from '../lib/supabaseClient';
-import { LeaderboardEntry, DayStats, PuzzleLeaderboardScope } from '../types';
+import { LeaderboardEntry, PuzzleLeaderboardScope } from '../types';
 import { WORD_LEARNING_CONFIG } from '../config/wordLearningConfig';
 import { useLanguage } from '../contexts/LanguageContext';
+import { getShanghaiDateString } from '../utils/timezone';
+import { getLearningRevision, subscribeLearningPoints } from '../services/globalLeaderboard';
+import { dailyScoreBreakdown, formatPoints } from '../utils/dailyPoints';
+import { useAutoFlipCard } from '../hooks/useAutoFlipCard';
 import { HoverTranslationText } from './HoverTranslationText';
+import GlobalChampionBanner from './GlobalChampionBanner';
 import { PuzzleLeaderboardPanel } from './PuzzleLeaderboardPanel';
 
 interface LeaderboardPanelProps {
+  onOpenGlobal: () => void;
+  tourOpen?: boolean;
   tourFace?: boolean;
   selectedDate?: Date;
-  stats?: Record<string, DayStats>;
-  words?: any[];
 }
 
-/**
- * User's qualification status for leaderboard
- */
-interface QualificationStatus {
-  qualified: boolean;
-  reason?: string;
-  currentTests?: number;
-  requiredTests?: number;
-  canQualify?: boolean;
-}
+const { points, display } = WORD_LEARNING_CONFIG.leaderboard;
 
 /**
  * Format date to YYYY-MM-DD string
@@ -34,135 +30,71 @@ const formatDate = (date: Date): string => {
   return `${year}-${month}-${day}`;
 };
 
-/**
- * Get today's date
- */
-const getTodayDate = (): Date => {
-  return new Date();
-};
-
-/**
- * Get current user's qualification status
- */
-const getQualificationStatus = (
-  userTests: number,
-  minRequired: number
-): QualificationStatus => {
-  const qualified = userTests >= minRequired;
-
-  return {
-    qualified,
-    currentTests: userTests,
-    requiredTests: minRequired,
-    canQualify: true,
-    reason: qualified
-      ? undefined
-      : userTests === 0
-        ? 'start_taking_tests'
-        : 'need_more_tests',
-  };
-};
-
 export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
-  selectedDate, tourFace,
-  stats = {},
-  words = []
+  selectedDate, tourOpen = false, tourFace, onOpenGlobal,
 }) => {
   const { isZh } = useLanguage();
   const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [viewDate, setViewDate] = useState<Date>(selectedDate || getTodayDate());
-  const [qualificationStatus, setQualificationStatus] = useState<QualificationStatus | null>(null);
-  const [hasNoDataAtAll, setHasNoDataAtAll] = useState(false);
-  const [actualDateWithData, setActualDateWithData] = useState<Date>(selectedDate || getTodayDate());
-  const [isFlipped, setIsFlipped] = useState(false);
+  const [error, setError] = useState(false);
+  const [viewDate, setViewDate] = useState<Date | undefined>(selectedDate);
+  const [reload, setReload] = useState(0);
+  const revision = useSyncExternalStore(subscribeLearningPoints, getLearningRevision);
+  const today = getShanghaiDateString();
+  const requestedDay = viewDate && getShanghaiDateString(viewDate.getTime());
+  const day = requestedDay && requestedDay < today ? requestedDay : today;
+  const legacy = day < points.manualOnlySince;
+  const previewing = tourOpen || tourFace !== undefined;
+  const { card, handlers, flipped, setFlipped } = useAutoFlipCard(previewing);
+  const showPuzzle = tourFace ?? flipped;
+  const visibleTitle = useRef<HTMLButtonElement>(null);
+  const followTitle = useRef(false);
   const [puzzleScope, setPuzzleScope] = useState<PuzzleLeaderboardScope>('all_time');
-  const [puzzleViewDate, setPuzzleViewDate] = useState<Date>(getTodayDate());
+  const [puzzleViewDate, setPuzzleViewDate] = useState<Date>(() => new Date());
+
+  // When Enter or Space flips the card, keep focus on the newly visible title.
+  useLayoutEffect(() => {
+    if (followTitle.current) visibleTitle.current?.focus({ preventScroll: true });
+    followTitle.current = false;
+  }, [showPuzzle]);
+
+  useEffect(() => { setViewDate(selectedDate); }, [selectedDate]);
 
   useEffect(() => {
-    if (selectedDate) {
-      setViewDate(selectedDate);
-    }
-  }, [selectedDate]);
-
-  useEffect(() => {
-    fetchLeaderboard();
-  }, [viewDate]);
-
-  const fetchLeaderboard = async () => {
+    const controller = new AbortController();
+    const { signal } = controller;
     setLoading(true);
-    setError(null);
-    setHasNoDataAtAll(false);
-
-    try {
-      let dateStr = formatDate(viewDate);
-
-      // Prevent querying future dates
-      const today = formatDate(new Date());
-      if (dateStr > today) {
-        dateStr = today;
-        setViewDate(new Date());
+    setError(false);
+    async function read() {
+      try {
+        const result = await supabase.rpc('get_leaderboard', {
+          p_date: day,
+          p_limit: display.topRankCount,
+          p_include_current_user: display.includeSelf,
+        }).abortSignal(signal);
+        if (signal.aborted) return;
+        if (result.error) throw result.error;
+        setEntries((result.data ?? []).filter((entry: LeaderboardEntry) => entry.total_score > 0));
+      } catch {
+        if (!signal.aborted) { setEntries([]); setError(true); }
+      } finally {
+        if (!signal.aborted) setLoading(false);
       }
-
-      const { data, error } = await supabase.rpc('get_leaderboard', {
-        p_date: dateStr,
-        p_limit: 100,
-        p_include_current_user: true,
-      });
-
-      if (error) {
-        console.error('Failed to fetch leaderboard:', error);
-        setError('Failed to load leaderboard');
-        setLoading(false);
-        return;
-      }
-
-      // Set the actual date and data
-      // Today's rankings are real-time, historical rankings are frozen
-      if (!data || data.length === 0) {
-        setActualDateWithData(viewDate);
-        setHasNoDataAtAll(true);
-        setEntries([]);
-      } else {
-        setActualDateWithData(viewDate);
-        setEntries(data as LeaderboardEntry[]);
-      }
-
-      // Get current user's stats for the actual data date
-      const dateKey = formatDate(viewDate);
-      const userStats = stats[dateKey];
-      const currentTests = userStats?.total || 0;
-      const minRequired = WORD_LEARNING_CONFIG.leaderboard.qualification.minTestsPerDay;
-
-      setQualificationStatus(
-        getQualificationStatus(currentTests, minRequired)
-      );
-    } catch (err) {
-      console.error('Error fetching leaderboard:', err);
-      setError('An error occurred');
-    } finally {
-      setLoading(false);
     }
-  };
+    void read();
+    return () => controller.abort();
+  }, [day, revision, reload]);
 
   const changeDate = (days: number) => {
-    const newDate = new Date(viewDate);
-    newDate.setDate(newDate.getDate() + days);
-
-    // Prevent navigating to future dates
-    const today = formatDate(new Date());
-    const newDateStr = formatDate(newDate);
-
-    if (newDateStr > today) {
-      return; // Block future dates
-    }
-
-    setViewDate(newDate);
+    // Anchor at Shanghai noon so the browser's time zone and DST never shift a rank day.
+    const next = new Date(day + 'T12:00:00+08:00');
+    next.setUTCDate(next.getUTCDate() + days);
+    setViewDate(getShanghaiDateString(next.getTime()) >= today ? undefined : next);
   };
 
   const jumpToToday = () => {
-    setViewDate(getTodayDate());
+    setViewDate(undefined);
+    setReload(n => n + 1);
   };
 
   const changePuzzleDate = (days: number) => {
@@ -174,10 +106,6 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
     }
 
     setPuzzleViewDate(nextDate);
-  };
-
-  const jumpPuzzleToToday = () => {
-    setPuzzleViewDate(getTodayDate());
   };
 
   const togglePuzzleScope = () => {
@@ -200,58 +128,18 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
     return 'text-electric-blue';
   };
 
-  const getScoreBreakdown = (entry: LeaderboardEntry) => {
-    const leaderboardConfig = WORD_LEARNING_CONFIG.leaderboard;
-    const maxTotalScore = 1000;
-
-    const testCountMax = leaderboardConfig.weights.testCount * maxTotalScore;
-    const newWordsMax = leaderboardConfig.weights.newWords * maxTotalScore;
-    const accuracyMax = leaderboardConfig.weights.accuracy * maxTotalScore;
-    const difficultyMax = leaderboardConfig.weights.difficulty * maxTotalScore;
-
-    const computedTestCount = Math.min(
-      entry.tests_completed / leaderboardConfig.normalization.testCountCap,
-      1
-    ) * testCountMax;
-
-    const computedNewWords = Math.min(
-      entry.new_words_added / leaderboardConfig.normalization.newWordsCap,
-      1
-    ) * newWordsMax;
-
-    const computedAccuracy = Math.max(0, Math.min(entry.accuracy_rate, 1)) * accuracyMax;
-
-    const computedDifficulty = Math.min(
-      entry.avg_difficulty / leaderboardConfig.normalization.difficultyCap,
-      1
-    ) * difficultyMax;
-
-    const testCountScore = Number.isFinite(entry.test_count_score)
-      ? entry.test_count_score
-      : computedTestCount;
-    const newWordsScore = Number.isFinite(entry.new_words_score)
-      ? entry.new_words_score
-      : computedNewWords;
-    const accuracyScore = Number.isFinite(entry.accuracy_score)
-      ? entry.accuracy_score
-      : computedAccuracy;
-    const difficultyScore = Number.isFinite(entry.difficulty_score)
-      ? entry.difficulty_score
-      : computedDifficulty;
-
-    return {
-      testCountScore,
-      newWordsScore,
-      accuracyScore,
-      difficultyScore,
-    };
-  };
-
-  const renderFlipTitle = (text: string, translation: string) => (
+  const renderFlipTitle = (text: string, translation: string, back = false) => (
     <button
       type="button"
-      onClick={() => setIsFlipped(prev => !prev)}
-      className="group inline-flex items-center text-left"
+      ref={showPuzzle === back ? visibleTitle : undefined}
+      aria-label={isZh
+        ? translation + (back ? '，切换到积分榜' : '，切换到游戏榜')
+        : text + (back ? ', show daily points' : ', show game scores')}
+      onClick={event => {
+        followTitle.current = event.detail === 0;
+        setFlipped(!showPuzzle);
+      }}
+      className="group inline-flex items-center text-left focus-visible:outline-electric-blue"
     >
       <span className="font-headline text-3xl text-electric-blue tracking-widest uppercase transition-colors group-hover:text-white">
         <HoverTranslationText text={text} translation={translation} />
@@ -260,12 +148,12 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
   );
 
   const renderHeader = () => (
-    <div className="flex justify-between items-center mb-6">
+    <div className="flex justify-between items-center mb-4">
       <div className="flex flex-col">
         {renderFlipTitle('Leaderboard', '排行榜')}
         <span className="font-mono text-xs text-text-dark tracking-tighter">
-          {formatDate(actualDateWithData)}
-          {formatDate(actualDateWithData) === formatDate(new Date()) ? (
+          {day}
+          {day === today ? (
             <span className="ml-2 text-electric-green text-xs"><HoverTranslationText text="(Real-time)" translation="（实时）" /></span>
           ) : (
             <span className="ml-2 text-text-dark text-xs"><HoverTranslationText text="(Frozen)" translation="（已冻结）" /></span>
@@ -274,7 +162,7 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
       </div>
       <div className="flex items-center gap-2">
         <button
-          onClick={() => changeDate(-1)}
+          aria-label={isZh ? '前一天' : 'Previous day'} onClick={() => changeDate(-1)}
           className="p-2 hover:bg-mid-charcoal rounded-full text-text-light transition-colors border border-transparent hover:border-mid-charcoal"
         >
           <span className="material-symbols-outlined">chevron_left</span>
@@ -286,9 +174,9 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
           <HoverTranslationText text="Today" translation="今天" />
         </button>
         <button
-          onClick={() => changeDate(1)}
+          aria-label={isZh ? '后一天' : 'Next day'} onClick={() => changeDate(1)}
           className="p-2 hover:bg-mid-charcoal rounded-full text-text-light transition-colors border border-transparent hover:border-mid-charcoal disabled:opacity-30 disabled:cursor-not-allowed"
-          disabled={formatDate(viewDate) >= formatDate(new Date())}
+          disabled={day >= today}
         >
           <span className="material-symbols-outlined">chevron_right</span>
         </button>
@@ -308,167 +196,118 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
       );
     }
 
-    if (entries.length === 0) {
-      const noDataReason = hasNoDataAtAll ? 'no_global_data' : !qualificationStatus?.qualified ? 'not_qualified' : 'no_data';
-
+    const rules = isZh
+      ? `手动添加新词每词 ${points.perManualWord} 分，每天最多 ${points.dailyWordLimit * points.perManualWord} 分。词库导入不计分。测试按题量、正确率和难度计分。`
+      : `Add words manually for ${points.perManualWord} points each, up to ${points.dailyWordLimit * points.perManualWord} per day. Imports earn no points. Test points reflect question count, accuracy and difficulty.`;
+    if (!entries.length) {
       return (
-        <div className="flex-1 flex flex-col items-center justify-center gap-5 overflow-hidden py-4">
-          {error && (
-            <div className="w-full max-w-xs rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-center text-xs font-mono text-red-300">
-              <HoverTranslationText text="Failed to load leaderboard." translation="排行榜加载失败。" />
-            </div>
-          )}
-
-          {noDataReason === 'no_global_data' ? (
-            <>
-              <div className="text-6xl leading-none">🏆</div>
-              <h4 className="font-headline text-xl text-white"><HoverTranslationText text="Be the First!" translation="成为第一个上榜的人！" /></h4>
-              {qualificationStatus && qualificationStatus.currentTests !== undefined && (
-                <div className="w-full max-w-sm rounded-3xl border border-mid-charcoal bg-mid-charcoal/50 p-4">
-                  <div className="flex items-end justify-center gap-3">
-                    <div className="text-4xl font-bold leading-none text-electric-blue">{qualificationStatus.currentTests}</div>
-                    <div className="pb-1 text-text-dark font-mono text-sm">/ {qualificationStatus.requiredTests} {isZh ? '今日测验' : 'tests today'}</div>
-                  </div>
-                  <div className="mt-3 w-full bg-dark-charcoal rounded-full h-2.5 overflow-hidden">
-                    <div
-                      className="bg-electric-blue h-full rounded-full transition-all"
-                      style={{ width: `${Math.min((qualificationStatus.currentTests / qualificationStatus.requiredTests) * 100, 100)}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-            </>
-          ) : (
-            <>
-              <div className="text-6xl leading-none">🎯</div>
-              <h4 className="font-headline text-xl text-white"><HoverTranslationText text="Almost There!" translation="就快达标了！" /></h4>
-              {qualificationStatus && (
-                <div className="w-full max-w-sm rounded-3xl border border-mid-charcoal bg-mid-charcoal/50 p-4">
-                  <div className="text-center mb-3">
-                    <div className="text-text-dark font-mono text-xs mb-1"><HoverTranslationText text="YOUR PROGRESS" translation="你的进度" /></div>
-                    <div className="flex items-center justify-center gap-2">
-                      <span className="text-4xl font-bold text-electric-blue">{qualificationStatus.currentTests}</span>
-                      <span className="text-text-dark font-mono text-lg">/ {qualificationStatus.requiredTests}</span>
-                    </div>
-                  </div>
-                  <div className="w-full bg-dark-charcoal rounded-full h-3 mb-2 overflow-hidden">
-                    <div
-                      className="bg-electric-blue h-3 rounded-full transition-all"
-                      style={{ width: `${Math.min((qualificationStatus.currentTests / qualificationStatus.requiredTests) * 100, 100)}%` }}
-                    />
-                  </div>
-                  <div className="text-center text-text-dark font-mono text-xs">
-                    {isZh ? `再完成 ${qualificationStatus.requiredTests - qualificationStatus.currentTests} 次测验即可达标！` : `${qualificationStatus.requiredTests - qualificationStatus.currentTests} more tests to go!`}
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-
-          <button
-            onClick={fetchLeaderboard}
-            className="px-6 py-2 bg-electric-blue text-white font-mono text-sm rounded-full hover:bg-electric-blue/80 transition-colors"
-          >
-            {isZh ? '刷新状态' : 'Refresh Status'}
+        <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
+          <span className="material-symbols-outlined text-5xl text-electric-blue" aria-hidden="true">
+            {error ? 'sync_problem' : 'emoji_events'}
+          </span>
+          <h4 className="font-headline text-2xl text-white">
+            {error ? (isZh ? '积分榜加载失败' : 'Could not load scores')
+              : day === today ? (isZh ? '添词或测试得分即可上榜' : 'Earn points to get on the board')
+              : (isZh ? '当天暂无排名' : 'No scores for this day')}
+          </h4>
+          {!error && day === today && <p className="max-w-xs text-sm leading-relaxed text-text-light">{rules}</p>}
+          <button onClick={() => setReload(n => n + 1)}
+            className="px-6 py-2 rounded-full bg-electric-blue font-semibold text-sm text-charcoal hover:bg-white">
+            {isZh ? '刷新排名' : 'Refresh'}
           </button>
         </div>
       );
     }
 
-    const currentUserEntry = entries.find(e => e.is_current_user);
-
+    const own = entries.find(e => e.is_current_user);
+    const ownPoints = own && dailyScoreBreakdown(own, isZh, legacy);
     return (
       <>
-        <div className="flex-1 overflow-y-auto space-y-2 pr-2 custom-scrollbar">
-          {entries.map((entry) => {
-            const scoreBreakdown = getScoreBreakdown(entry);
-
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1 custom-scrollbar">
+          {entries.map(entry => {
+            const score = dailyScoreBreakdown(entry, isZh, legacy);
+            const accuracy = Math.round(entry.accuracy_rate * 100);
+            const detail = [
+              entry.new_words_added > 0 && (isZh
+                ? (legacy ? `${entry.new_words_added} 个新词` : `手动添加 ${entry.new_words_added} 词`)
+                : `${entry.new_words_added} ${legacy ? 'new' : 'added'}`),
+              entry.tests_completed > 0 && (isZh
+                ? `${entry.tests_completed} 题 · 正确率 ${accuracy}%`
+                : `${entry.tests_completed} tested · ${accuracy}% correct`),
+            ].filter(Boolean).join(' · ');
+            const breakdown = score?.map(part => `${part.label} +${part.points}`).join(' · ');
             return (
-              <div
-                key={entry.user_id}
-                className={`flex items-center justify-between p-3 rounded-2xl transition-all ${
-                  entry.is_current_user
-                    ? 'bg-electric-blue/20 border border-electric-blue shadow-lg shadow-electric-blue/10'
-                    : 'bg-mid-charcoal/50 hover:bg-mid-charcoal border border-transparent'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <div className={`w-10 text-center font-mono font-bold ${getRankColor(entry.rank_position)}`}>
-                    {getRankIcon(entry.rank_position)}
+              <div key={entry.user_id} className={`flex items-center gap-2 px-3 py-2.5 rounded-2xl border ${entry.is_current_user
+                ? 'bg-electric-blue/15 border-electric-blue' : 'bg-mid-charcoal/50 hover:bg-mid-charcoal border-transparent'}`}>
+                <span className={`w-9 shrink-0 text-center font-mono font-bold ${getRankColor(entry.rank_position)}`}>
+                  {getRankIcon(entry.rank_position)}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className={`flex gap-1 font-bold text-sm ${entry.is_current_user ? 'text-electric-blue' : 'text-white'}`}>
+                    <bdi className="truncate" title={[entry.display_name, entry.email_masked].filter(Boolean).join(' · ')}>{entry.display_name || entry.email_masked}</bdi>
+                    {entry.is_current_user && <span className="shrink-0 text-xs">{isZh ? '（你）' : '(You)'}</span>}
                   </div>
-                  <div>
-                    <div className={`font-bold text-sm ${entry.is_current_user ? 'text-electric-blue' : 'text-white'}`}>
-                      <span data-ui-hover={entry.email_masked && entry.display_name !== entry.email_masked ? 'on' : undefined} className="relative group/name cursor-default">
-                        {entry.display_name}
-                        {entry.email_masked && entry.display_name !== entry.email_masked && (
-                          <span className="absolute left-0 top-full mt-1 hidden group-hover/name:block z-30 whitespace-nowrap px-2 py-1 rounded-lg bg-dark-charcoal border border-mid-charcoal text-xs text-text-light font-mono shadow-xl pointer-events-none">
-                            {entry.email_masked}
-                          </span>
-                        )}
-                      </span>
-                      {entry.is_current_user && <span className="ml-2 text-xs text-electric-blue">{isZh ? '（你）' : '(You)'}</span>}
-                    </div>
-                    <div className="font-mono text-xs text-text-dark">
-                      {isZh ? `${entry.tests_completed} 次测验 · ${entry.new_words_added} 个新词 · 正确率 ${(entry.accuracy_rate * 100).toFixed(0)}%` : `${entry.tests_completed} tests • ${entry.new_words_added} new • ${(entry.accuracy_rate * 100).toFixed(0)}% acc`}
-                    </div>
-                  </div>
+                  <div className="text-xs text-text-dark truncate" title={detail}>{detail}</div>
                 </div>
-                <div data-ui-hover="on" className="text-right relative group">
-                  <div className="font-bold text-white font-mono">{Math.round(entry.total_score)}</div>
-                  <div className="font-mono text-xs text-text-dark">{isZh ? '分' : 'points'}</div>
-                  <div className="absolute right-0 top-full mt-1 hidden group-hover:block z-20 w-48 p-2 rounded-xl border border-mid-charcoal bg-dark-charcoal shadow-2xl">
-                    <div className="font-mono text-[11px] text-text-light space-y-0.5 leading-tight">
-                      <div className="flex justify-between"><span>{isZh ? '测验' : 'Tests'}</span><span>{scoreBreakdown.testCountScore.toFixed(1)}</span></div>
-                      <div className="flex justify-between"><span>{isZh ? '新词' : 'New'}</span><span>{scoreBreakdown.newWordsScore.toFixed(1)}</span></div>
-                      <div className="flex justify-between"><span>{isZh ? '正确率' : 'Accuracy'}</span><span>{scoreBreakdown.accuracyScore.toFixed(1)}</span></div>
-                      <div className="flex justify-between"><span>{isZh ? '难度' : 'Difficulty'}</span><span>{scoreBreakdown.difficultyScore.toFixed(1)}</span></div>
-                    </div>
-                  </div>
+                <div className="text-right shrink-0 font-mono" title={breakdown}>
+                  <div className="font-bold text-white">{formatPoints(entry.total_score)}</div>
+                  <div className="text-xs text-text-dark">{isZh ? '分' : 'points'}</div>
+                  {breakdown && <span className="sr-only">{breakdown}</span>}
                 </div>
               </div>
             );
           })}
         </div>
-
-        {currentUserEntry && (
-          <div className="mt-6 pt-4 border-t border-mid-charcoal">
-            <div className="flex justify-between items-center">
-              <div className="text-center">
-                <div className="font-mono text-xs text-text-dark">{isZh ? '你的排名' : 'Your Ranking'}</div>
-                <div className={`font-headline text-3xl ${getRankColor(currentUserEntry.rank_position)}`}>
-                  {getRankIcon(currentUserEntry.rank_position)}
-                </div>
+        {own ? (
+          <div className="mt-2 pt-2 border-t border-mid-charcoal text-xs text-text-dark">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div>{isZh ? '你的排名' : 'Your rank'}</div>
+                <div className="font-mono text-xl text-electric-blue">#{own.rank_position}</div>
               </div>
-              <div className="text-center">
-                <div className="font-mono text-xs text-text-dark">{isZh ? '得分' : 'Score'}</div>
-                <div className="font-mono text-xl text-white">{Math.round(currentUserEntry.total_score)}</div>
-              </div>
-              <div className="text-center">
-                <div className="font-mono text-xs text-text-dark">{isZh ? '百分位' : 'Percentile'}</div>
-                <div className="font-mono text-xl text-electric-blue">
-                  {entries.length > 0
-                    ? Math.round(((entries.length - currentUserEntry.rank_position + 1) / entries.length) * 100)
-                    : 0}%
+              {entries.length < display.topRankCount && <div className="text-center">
+                <div>{isZh ? '百分位' : 'Percentile'}</div>
+                <div className="font-mono text-xl text-white">
+                  {Math.round((entries.length - own.rank_position + 1) / entries.length * 100)}%
                 </div>
+              </div>}
+              <div className="text-right">
+                <div>{isZh ? '总积分' : 'Total points'}</div>
+                <div className="font-mono text-xl text-electric-green">{formatPoints(own.total_score)}</div>
               </div>
             </div>
+            {ownPoints && <dl className="mt-2 flex justify-between gap-2">
+              {ownPoints.map(part => (
+                <div key={part.label} className="text-center first:text-left last:text-right">
+                  <dt>{part.label}</dt>
+                  <dd className="font-mono text-text-light">+{part.points}</dd>
+                </div>
+              ))}
+            </dl>}
           </div>
+        ) : day === today && (
+          <p className="mt-3 pt-3 border-t border-mid-charcoal text-xs text-text-light leading-5" title={rules}>
+            {isZh ? '手动添词或测试得分即可上榜，词库导入不计分。' : 'Earn points by adding words manually or taking tests. Imports do not count.'}
+          </p>
         )}
       </>
     );
   };
 
   return (
-    <div data-tour="ranking" className="min-h-[420px]" style={{ perspective: '2000px' }}>
+    <div ref={card} {...handlers} data-tour="ranking" data-face={showPuzzle ? 'puzzle' : 'ranking'}
+      className="rounded-3xl border border-mid-charcoal bg-light-charcoal shadow-2xl" style={{ perspective: '2000px' }}>
+      <GlobalChampionBanner key={revision} onOpen={onOpenGlobal} />
       <div
-        className="relative min-h-[420px] transition-transform duration-700"
+        className={`relative min-h-[420px] ${previewing ? '' : 'motion-safe:[transition:transform_600ms_cubic-bezier(.42,0,.18,1)]'}`}
         style={{
           transformStyle: 'preserve-3d',
-          transform: (tourFace ?? isFlipped) ? 'rotateY(180deg)' : 'rotateY(0deg)',
+          transform: showPuzzle ? 'rotateY(180deg)' : 'rotateY(0deg)',
         }}
       >
         <div
-          className="absolute inset-0 bg-light-charcoal p-8 rounded-3xl border border-mid-charcoal shadow-2xl flex flex-col"
+          inert={showPuzzle} aria-hidden={showPuzzle}
+          className="absolute inset-0 bg-light-charcoal px-6 py-5 rounded-b-3xl flex flex-col"
           style={{ backfaceVisibility: 'hidden', WebkitBackfaceVisibility: 'hidden' }}
         >
           {renderHeader()}
@@ -476,7 +315,8 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
         </div>
 
         <div
-          className="absolute inset-0 bg-light-charcoal p-8 rounded-3xl border border-mid-charcoal shadow-2xl flex flex-col"
+          inert={!showPuzzle} aria-hidden={!showPuzzle}
+          className="absolute inset-0 bg-light-charcoal px-6 py-5 rounded-b-3xl flex flex-col"
           style={{
             backfaceVisibility: 'hidden',
             WebkitBackfaceVisibility: 'hidden',
@@ -485,7 +325,7 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
         >
           <div className="mb-4 flex items-start justify-between gap-4">
             <div className="flex flex-col">
-              {renderFlipTitle('Game Winner', '游戏赢家')}
+              {renderFlipTitle('Game Winner', '游戏赢家', true)}
               <span className="mt-1 font-mono text-xs text-text-dark tracking-tighter">
                 <HoverTranslationText text="Puzzle Game Rankings" translation="字谜游戏排行榜" />
               </span>

@@ -1,0 +1,46 @@
+.dialogue-api {
+  @apply m-auto overflow-hidden rounded-3xl border border-mid-charcoal bg-dark-charcoal p-0 text-text-light shadow-2xl;
+  width: min(760px, 92vw);
+  max-height: 94vh;
+}
+.dialogue-api::backdrop { @apply bg-black/70 backdrop-blur-sm; }
+.dialogue-api form { @apply flex flex-col; max-height: calc(94vh - 2px); }
+.dialogue-api header, .dialogue-api footer { @apply shrink-0 bg-light-charcoal/20 px-6 py-4; }
+.dialogue-api header { @apply border-b border-mid-charcoal; }
+.dialogue-api footer { @apply grid gap-3 border-t border-mid-charcoal; }
+.dialogue-api h2, .dialogue-api h3 { @apply uppercase text-white; }
+.dialogue-api h3 { @apply text-lg tracking-widest; }
+.dialogue-api p, .dialogue-api small { @apply text-xs leading-relaxed text-text-dark; }
+.dialogue-api fieldset { @apply grid min-w-0 gap-4 overflow-y-auto px-6 py-5 text-sm; min-height: 0; }
+.dialogue-api section { @apply grid gap-2; }
+.dialogue-api section + section { @apply border-t border-mid-charcoal/60 pt-4; }
+.dialogue-api .da-row { @apply flex items-center gap-3; }
+.dialogue-api .da-row > :last-child { @apply ml-auto; }
+.dialogue-api footer .da-row { @apply justify-end; }
+.dialogue-api footer .da-row > :last-child { @apply ml-0; }
+.dialogue-api .da-fields { @apply grid gap-3; grid-template-columns: 1.45fr 1fr 1fr; }
+.dialogue-api .da-voices { @apply grid grid-cols-2 gap-3; }
+.dialogue-api label { @apply grid min-w-0 gap-1 text-xs uppercase tracking-wide text-text-dark; }
+.dialogue-api input, .dialogue-api select {
+  @apply h-10 w-full min-w-0 rounded-xl border border-mid-charcoal bg-light-charcoal/30 px-3 text-sm text-white transition-colors placeholder:text-text-dark/70;
+}
+.dialogue-api select { @apply h-9 w-auto pr-9; color-scheme: dark; }
+.dialogue-api option { @apply bg-charcoal; }
+.dialogue-api .da-test, .dialogue-api footer button {
+  @apply inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-2 text-sm transition-colors;
+}
+.dialogue-api .da-test, .dialogue-api button[type="submit"] {
+  @apply border-electric-blue/30 bg-electric-blue/10 text-electric-blue;
+}
+.dialogue-api footer button { @apply h-11 font-bold; }
+.dialogue-api button[type="submit"] { @apply bg-electric-blue/15; }
+.dialogue-api .da-close { @apply flex p-1 text-text-dark transition-colors; }
+.dialogue-api .da-clear { @apply mr-auto border-red-500/20 bg-red-500/10 text-red-400; }
+.dialogue-api .da-cancel { @apply border-mid-charcoal text-text-light; }
+.dialogue-api .da-close:hover, .dialogue-api .da-cancel:hover { @apply text-white; }
+.dialogue-api .da-test:enabled:hover, .dialogue-api button[type="submit"]:enabled:hover { @apply bg-electric-blue/25; }
+.dialogue-api .da-clear:enabled:hover { @apply bg-red-500/20; }
+.dialogue-api button:disabled { @apply cursor-not-allowed opacity-50; }
+.dialogue-api :focus-visible { @apply outline outline-2 outline-offset-2 outline-electric-blue; }
+.dialogue-api .da-notice { @apply text-sm text-red-400; }
+.dialogue-api .da-pass { @apply text-sm text-electric-green; }

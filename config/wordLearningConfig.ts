@@ -363,35 +363,8 @@ export const WORD_LEARNING_CONFIG = {
   // 8. 排行榜配置
   // ============================================
   leaderboard: {
-    /**
-     * Weight coefficients for scoring factors (must sum to 1.0)
-     * 评分因子的权重系数（总和必须为 1.0）
-     */
-    weights: {
-      testCount: 0.25,      // Words tested (25%) / 测试单词数权重
-      newWords: 0.20,       // New words added (20%) / 新增单词权重
-      accuracy: 0.30,       // Accuracy rate (30%) / 正确率权重
-      difficulty: 0.25,     // Word difficulty (25%) / 单词难度权重
-    },
-
-    /**
-     * Normalization caps (values beyond these are capped at 100% score)
-     * 归一化上限（超过这些值的分数将被限制为 100%）
-     */
-    normalization: {
-      testCountCap: 100,    // Tests for full score / 满分测试词数
-      newWordsCap: 20,      // New words for full score / 满分新增词数
-      difficultyCap: 3,     // Avg error_count for full difficulty score / 满分难度平均错误数
-    },
-
-    /**
-     * Minimum qualification thresholds
-     * 参与排行榜的最低门槛
-     */
-    qualification: {
-      minTestsPerDay: 10,   // Minimum tests to qualify / 最低测试次数
-      minAccuracy: 0.0,     // Minimum accuracy (0-1, 0 = no minimum) / 最低正确率
-    },
+    // Display rules only. The ranking RPC supplies the total and all four components.
+    points: { perManualWord: 10, dailyWordLimit: 20, manualOnlySince: '2026-12-24' },
 
     /**
      * Display settings
@@ -498,9 +471,7 @@ Object.freeze(WORD_LEARNING_CONFIG.ui.coverageSlider);
 Object.freeze(WORD_LEARNING_CONFIG.library);
 Object.freeze(WORD_LEARNING_CONFIG.debug);
 Object.freeze(WORD_LEARNING_CONFIG.leaderboard);
-Object.freeze(WORD_LEARNING_CONFIG.leaderboard.weights);
-Object.freeze(WORD_LEARNING_CONFIG.leaderboard.normalization);
-Object.freeze(WORD_LEARNING_CONFIG.leaderboard.qualification);
+Object.freeze(WORD_LEARNING_CONFIG.leaderboard.points);
 Object.freeze(WORD_LEARNING_CONFIG.leaderboard.display);
 Object.freeze(WORD_LEARNING_CONFIG.leaderboard.cache);
 Object.freeze(WORD_LEARNING_CONFIG.leaderboard.privacy);

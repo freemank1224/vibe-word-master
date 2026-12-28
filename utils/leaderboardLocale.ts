@@ -13,7 +13,8 @@ export const leaderboardCategoryLabel = (category: ChampionCategory, isZh: boole
 
 /** Database labels are Chinese; format their numeric values in the active UI language. */
 export const leaderboardScoreLabel = (category: ChampionCategory, score: number, isZh: boolean): string => {
-  const value = Number.isFinite(score) ? Math.round(score) : 0;
+  const safeScore = Number.isFinite(score) ? score : 0;
+  const value = category === 'daily_total' ? Number(safeScore.toFixed(2)) : Math.round(safeScore);
   const count = value.toLocaleString(isZh ? 'zh-CN' : 'en-US');
   if (category === 'coins') return `${count} ${isZh ? '金币' : value === 1 ? 'coin' : 'coins'}`;
   if (category === 'word_mastery') return `${count} ${isZh ? '个词' : value === 1 ? 'word' : 'words'}`;

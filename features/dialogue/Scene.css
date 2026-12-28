@@ -1,0 +1,44 @@
+.dialogue-scene {
+  --horizon: #714ac4;
+  --twilight: #2d327b;
+  --water: #265882;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--dg-well);
+  border-right: 1px solid var(--dg-border);
+  color: var(--dg-blue);
+}
+.dialogue-scene[data-scene=transit] { --horizon: #448ae0; --twilight: #232762; }
+.dialogue-scene[data-scene=school] { --horizon: #7160e7; --water: #384795; }
+.dialogue-scene[data-scene=food] { --horizon: #de637b; --twilight: #492d68; --water: #603966; }
+.dialogue-scene[data-scene=shopping] { --horizon: #bf60dd; --twilight: #4b2778; --water: #613b8e; }
+.dialogue-scene[data-scene=home] { --horizon: #32a197; --twilight: #203667; --water: #235970; }
+.dialogue-scene[data-scene=travel] { --horizon: #549ee5; --twilight: #26366f; --water: #226085; }
+.dialogue-landscape { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
+.dialogue-landscape text { font: 700 21px var(--dg-mono); }
+.dialogue-friend {
+  position: absolute;
+  width: 61%;
+  height: auto;
+  aspect-ratio: 1;
+  right: 6%;
+  bottom: 7%;
+  pointer-events: none;
+  filter: drop-shadow(0 6px 6px #0f0f2099);
+}
+.dialogue-place { padding: clamp(32px, 4.6vh, 45px) 32px 0; }
+.dialogue-place span {
+  display: block;
+  text-transform: uppercase;
+  color: var(--dg-blue);
+  font: 700 13px/1.5 var(--dg-mono);
+  letter-spacing: .18em;
+}
+.dialogue-place strong {
+  display: block;
+  margin-top: 9px;
+  font: 400 50px/1.18 var(--dg-heading);
+  color: white;
+}
+.dialogue-place strong:lang(zh) { font-size: 43px; }

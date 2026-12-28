@@ -11,6 +11,7 @@ import type { ClaimMarker } from '../features/monster-planet/planetConquest';
 import { playCompanionSound, playInteractionSound } from '../utils/companionSound';
 import { CalendarView } from './CalendarView';
 import { useLanguage } from '../contexts/LanguageContext';
+import { useAutoFlipCard } from '../hooks/useAutoFlipCard';
 import './CalendarPlanetCard.css';
 
 // The rotating preview does not need the full map, rankings and duel UI.
@@ -22,15 +23,10 @@ type Props = { userId: string; onStudy: () => void; stats: Record<string, DaySta
 
 export function CalendarPlanetCard({ stats, tourOpen = false, previewPlanet = false, planet, userId, onStudy }: Props) {
   const { isZh, setLanguage } = useLanguage();
-  const [face, setFace] = useState<'calendar' | 'planet'>('calendar');
   const [expanded, setExpanded] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [visited, setVisited] = useState(false);
-  const [hovered, setHovered] = useState(false);
   const [previewPressed, setPreviewPressed] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [inView, setInView] = useState(false);
-  const [visible, setVisible] = useState(() => !document.hidden);
   const shared = useSharedPlanet(userId);
   const returnFocus = useRef<HTMLElement | null>(null);
   const [practice, setPractice] = useState(false);
@@ -41,28 +37,18 @@ export function CalendarPlanetCard({ stats, tourOpen = false, previewPlanet = fa
   const localClaims = useMemo(() => new Map(Object.entries(game.recentClaims ?? {})), [game.recentClaims]);
   const owners = practice ? planet[0].owners : shared.owners;
   const directory = practice ? undefined : shared.directory;
-  const card = useRef<HTMLDivElement>(null);
+  const { card, handlers, flipped, setFlipped, focused, inView, visible } =
+    useAutoFlipCard(tourOpen || expanded || previewPressed || !!claim);
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const backdropStart = useRef(false);
-  const planetVisible = tourOpen ? previewPlanet : face === 'planet';
-
-  useEffect(() => {
-    const syncVisibility = () => setVisible(!document.hidden);
-    document.addEventListener('visibilitychange', syncVisibility);
-    const observer = new IntersectionObserver(([entry]) => setInView(entry.isIntersecting));
-    if (card.current) observer.observe(card.current);
-    return () => {
-      observer.disconnect();
-      document.removeEventListener('visibilitychange', syncVisibility);
-    };
-  }, []);
+  const planetVisible = tourOpen ? previewPlanet : flipped;
 
   // Consume a reward only on a visible surface. Returning from study often
   // remounts this card with the calendar facing forward and the map off screen.
   useEffect(() => {
     if (tourOpen || expanded || !visible || !inView || previewPressed ||
-        (face === 'calendar' && focused && document.activeElement?.closest('.calendar-planet-front'))) return;
+        (!flipped && focused && document.activeElement?.closest('.calendar-planet-front'))) return;
     const reward = shared.acknowledgeMap();
     const local = !reward && practice ? unreadPlanetGrowth(game) : undefined;
     if (!reward && (!local || local.sequence <= shownPractice.current)) return;
@@ -74,25 +60,15 @@ export function CalendarPlanetCard({ stats, tourOpen = false, previewPlanet = fa
       setClaim({ ...local, owner: 'mine' });
       setGame(old => acknowledgePlanetGrowth(old, local.sequence));
     }
-    setFace('planet');
+    setFlipped(true);
     playCompanionSound('territory');
-  }, [shared, game, setGame, practice, tourOpen, expanded, visible, inView, previewPressed, face, focused]);
+  }, [shared, game, setGame, practice, tourOpen, expanded, visible, inView, previewPressed, flipped, focused, setFlipped]);
 
   useEffect(() => {
     if (!claim) return;
     const timer = window.setTimeout(() => setClaim(undefined), 4800);
     return () => window.clearTimeout(timer);
   }, [claim]);
-
-  useEffect(() => {
-    if (claim || tourOpen || expanded || hovered || previewPressed || focused || !inView || !visible) return;
-    const timer = window.setTimeout(() => {
-      // The pointer may already be here after a tab switch or a dialog dismissal.
-      if (card.current?.matches(':hover')) { setHovered(true); return; }
-      setFace(face === 'planet' ? 'calendar' : 'planet');
-    }, 5000);
-    return () => window.clearTimeout(timer);
-  }, [claim, face, tourOpen, expanded, hovered, previewPressed, focused, inView, visible]);
 
   useLayoutEffect(() => {
     const modal = dialog.current;
@@ -123,7 +99,7 @@ export function CalendarPlanetCard({ stats, tourOpen = false, previewPlanet = fa
   function openRankings() {
     returnFocus.current = card.current?.querySelector<HTMLButtonElement>('.mp-activity-trigger') ?? opener.current;
     setPractice(false);
-    setFace('planet');
+    setFlipped(true);
     setVisited(true);
     setExpanded(true);
     setRankingRequest(previous => previous + 1);
@@ -146,12 +122,7 @@ export function CalendarPlanetCard({ stats, tourOpen = false, previewPlanet = fa
         data-celebrating={!!claim && planetVisible && !expanded || undefined}
         data-tour-active={tourOpen || undefined}
         ref={card}
-        onPointerEnter={event => { if (event.pointerType !== 'touch') setHovered(true); }}
-        onPointerLeave={() => setHovered(false)}
-        onPointerDownCapture={() => setFocused(false)}
-        onFocusCapture={event => setFocused(event.target.matches(':focus-visible'))}
-        onKeyDownCapture={() => setFocused(true)}
-        onBlurCapture={event => setFocused(event.currentTarget.contains(event.relatedTarget) && event.relatedTarget.matches(':focus-visible'))}
+        {...handlers}
       >
         <div className="calendar-planet-rotor">
           <div className="calendar-planet-front" aria-hidden={planetVisible} inert={planetVisible}>
@@ -184,7 +155,7 @@ export function CalendarPlanetCard({ stats, tourOpen = false, previewPlanet = fa
         </div>
         <PlanetActivityInbox shared={shared} isZh={isZh} active={!tourOpen && !expanded} placement="card" onRanking={openRankings} />
         <button type="button" className="calendar-planet-switch" title={switchLabel} aria-label={switchLabel}
-          onClick={() => setFace(planetVisible ? 'calendar' : 'planet')}>
+          onClick={() => setFlipped(!planetVisible)}>
           <span aria-hidden="true" className="calendar-planet-pips"><i /><i /></span>
           {planetVisible ? (isZh ? '日历' : 'Calendar') : (isZh ? '星球' : 'Planet')}
         </button>

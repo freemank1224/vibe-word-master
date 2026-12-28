@@ -12,8 +12,9 @@ import { readGGUF, TinyVoca } from './tiny-voca.js';
 import { fromGGUF } from './dizione/engine.js';
 import { limited, wav } from './text.js';
 
-/** Fixed voice for the local fallback: upstream male speaker M2. */
+/** Default voice for the local word fallback. Dialogue uses two speakers. */
 export const LOCAL_TTS_VOICE = 'M2';
+export type LocalVoice = 'M2' | 'F2';
 /** The only language tiny-voca supports (American English). */
 export const LOCAL_TTS_LANG = 'en';
 
@@ -22,7 +23,7 @@ export interface VocaRuntime {
   phonemize: (text: string) => { ids: number[]; stress: number[] };
   /** Phoneme ids → mono speech samples. Throws on oversized input.
    *  speed < 1 stretches durations (slower), > 1 compresses (faster). */
-  synthesize: (ids: number[], stress: number[], options?: { speed?: number }) => Float32Array;
+  synthesize: (ids: number[], stress: number[], options?: { speed?: number; voice?: LocalVoice }) => Float32Array;
   /** Peak-limited samples → 16-bit PCM WAV bytes. */
   toWav: (audio: Float32Array) => ArrayBuffer;
   /** Sample rate of the synthesized audio, read from the model config. */
@@ -39,7 +40,7 @@ export async function createVocaRuntime(buffer: ArrayBuffer): Promise<VocaRuntim
     synthesize: (ids, stress, options) => voca.synthesize(ids, stress, {
       // Upstream accepts a speaker name string (resolved via voices.indexOf)
       // but its JS-inferred signature only surfaces the numeric default.
-      voice: LOCAL_TTS_VOICE as unknown as number,
+      voice: (options?.voice ?? LOCAL_TTS_VOICE) as unknown as number,
       speed: options?.speed ?? 1,
     }).audio,
     toWav: (audio) => wav(limited(audio), sampleRate),
