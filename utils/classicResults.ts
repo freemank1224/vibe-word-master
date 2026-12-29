@@ -23,8 +23,14 @@ export function classicAnswerFlags(outcome: 'correct' | 'copy' | 'shown', previo
   };
 }
 
+export type ClassicAnswerOutcome = { correct: boolean; wasRevealed?: boolean; submitted?: boolean };
+
+export function isEligibleClassicAnswer(answer: ClassicAnswerOutcome) {
+  return answer.correct && !answer.wasRevealed && answer.submitted !== false;
+}
+
 export function classicCategory(item: ClassicResultItem): ClassicCategory {
-  if (item.wasRevealed || !item.correct || !item.submitted) return 'shown';
+  if (!isEligibleClassicAnswer(item)) return 'shown';
   if (item.hasUsedHint || item.usedDefinition) return 'guided';
   return item.hadMistake ? 'corrected' : 'first';
 }

@@ -13,7 +13,7 @@ interface DailyWord {
 interface DailyLog {
   day: string;
   entries: DailyWord[];              // First attempts on this device, including unfinished tests.
-  rounds: Record<string, number>;    // Completed tests, keyed by the same ID as the sync queue.
+  rounds: Record<string, number>;    // Eligible counts, including zero, keyed by the test event ID.
   legacy: number;                    // Server credit from before individual events were stored.
 }
 
@@ -25,17 +25,20 @@ export function dailyWordKey(word: Pick<WordEntry, 'language' | 'text'>) {
 }
 
 const isDictation = (id: string) => !!id && !/^dialogue:(cloze|dictation):/.test(id);
-const validCount = (n: number) => Number.isSafeInteger(n) && n > 0 && n <= 10_000;
+const validCount = (n: number) => Number.isSafeInteger(n) && n >= 0 && n <= 10_000;
 const validRounds = (rounds: DailyLog['rounds']) => !!rounds && typeof rounds === 'object'
   && !Array.isArray(rounds) && Object.entries(rounds).every(([id, n]) => isDictation(id) && validCount(n));
 const roundTotal = (rounds: DailyLog['rounds']) => Object.values(rounds).reduce((sum, count) => sum + count, 0);
 
 export function dictationForDay(log: DailyLog | null, day: string) {
-  if (log?.day !== day) return { total: 0, entries: [] };
-  return { total: log.legacy + roundTotal(log.rounds), entries: log.entries };
+  if (log?.day !== day) return { total: 0, entries: [], hasCompletedRound: false };
+  return {
+    total: log.legacy + roundTotal(log.rounds), entries: log.entries,
+    hasCompletedRound: log.legacy > 0 || Object.keys(log.rounds).length > 0,
+  };
 }
 
-function decode(raw: string | null): DailyLog | null {
+function decode(raw: string | null, recapOnly = false): DailyLog | null {
   if (!raw) return null;
   const log: DailyLog = JSON.parse(raw);
   if (!log || !/^\d{4}-\d{2}-\d{2}$/.test(log.day) || !Array.isArray(log.entries)
@@ -43,7 +46,8 @@ function decode(raw: string | null): DailyLog | null {
       || typeof item.text !== 'string' || !item.text.trim()
       || !['first', 'corrected', 'guided', 'shown'].includes(item.category))
     || new Set(log.entries.map(item => item.key)).size !== log.entries.length) return null;
-  // Older caches only contain first attempts. They cannot prove a test was completed.
+  // V3 counted every question. Rebuild credit from pending events and the server.
+  if (recapOnly) return { day: log.day, entries: log.entries, rounds: {}, legacy: 0 };
   return {
     day: log.day, entries: log.entries,
     rounds: validRounds(log.rounds) ? log.rounds : {},
@@ -66,14 +70,14 @@ function merge(current: DailyLog | null, incoming: DailyLog | null) {
 }
 
 export function createDailyDictation(userId: string | null, storage: StorageAccess = () => localStorage) {
-  const key = 'classic.daily.v3:' + userId;
+  const key = 'classic.daily.v4:' + userId;
   const listeners = new Set<() => void>();
   const read = () => {
     if (!userId) return null;
     try {
       const cache = storage();
-      return decode(cache.getItem(key) ?? cache.getItem('classic.daily.v2:' + userId)
-        ?? cache.getItem('classic.daily.v1:' + userId));
+      return decode(cache.getItem(key)) ?? decode(cache.getItem('classic.daily.v3:' + userId)
+        ?? cache.getItem('classic.daily.v2:' + userId) ?? cache.getItem('classic.daily.v1:' + userId), true);
     } catch { return null; }
   };
   let current = read();
@@ -113,10 +117,13 @@ export function createDailyDictation(userId: string | null, storage: StorageAcce
     publish({ day: getShanghaiDateString(occurredAt), entries: [entry], rounds: {}, legacy: 0 });
   }
   // Count the durable test event once, regardless of retries, tabs or the order of server replies.
-  function complete(event: Pick<PendingSyncItem, 'userId' | 'id' | 'date' | 'testCount'>) {
-    const { id, date, testCount } = event;
-    if (event.userId !== userId || !isDictation(id) || !validCount(testCount)) return;
-    publish({ day: date, entries: [], rounds: { [id]: testCount }, legacy: 0 });
+  function complete(event: Pick<PendingSyncItem, 'userId' | 'id' | 'date' | 'testCount' | 'correctCount' | 'eligibleWordIds'>) {
+    const { id, date, testCount, correctCount, eligibleWordIds } = event;
+    if (event.userId !== userId || !isDictation(id) || !validCount(testCount) || testCount === 0
+      || !validCount(correctCount) || correctCount > testCount) return;
+    // Older pending rounds lack word IDs but still carry the original pre-reveal correct count.
+    if (eligibleWordIds !== undefined && (!Array.isArray(eligibleWordIds) || eligibleWordIds.length !== correctCount)) return;
+    publish({ day: date, entries: [], rounds: { [id]: eligibleWordIds?.length ?? correctCount }, legacy: 0 });
   }
   function reconcile(data: { user_id: string; day: string; total: number; rounds: DailyLog['rounds'] } | null, day: string) {
     if (!data || data.user_id !== userId || data.day !== day || !validRounds(data.rounds)

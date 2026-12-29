@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { WordEntry } from '../../types.ts';
 import { createDailyDictation, dictationForDay, dailyWordKey } from '../../services/dailyDictation.ts';
-import { dictationProgress } from '../../utils/dailyPoints.ts';
+import { dictationProgress, dictationRankRule } from '../../utils/dailyPoints.ts';
 import type { LearningResult } from '../../services/learningRecordStore.ts';
 
 const midnight = Date.parse('2027-01-01T00:00:00+08:00');
@@ -43,12 +43,13 @@ test('daily keys normalize spelling and language independently of batch or meani
   assert.notEqual(dailyWordKey({ text: 'chat', language: 'fr' }), dailyWordKey({ text: 'chat' }));
 });
 
-const round = (id: string, testCount: number, date = day) => ({ id, userId: 'A', testCount, date });
+const round = (id: string, testCount: number, date = day) => ({ id, userId: 'A', testCount, correctCount: testCount, date });
 const today = (log: ReturnType<typeof createDailyDictation>) => dictationForDay(log.getSnapshot(), day);
+const unstarted = { total: 0, entries: [], hasCompletedRound: false };
 
 test('opening a new account does not create a test, goal or count', () => {
   const { login, values } = memory();
-  assert.deepEqual(today(login()), { total: 0, entries: [] });
+  assert.deepEqual(today(login()), unstarted);
   assert.equal(values.size, 0);
 });
 
@@ -65,7 +66,7 @@ test('two rounds of the same five words count as ten, retries never add credit',
   assert.equal(today(login()).total, 13);
 });
 
-test('word attempts and corrections are recap evidence only until the test is saved', () => {
+test('a saved round counts first, corrected and guided spellings, keeping revealed words only in the recap', () => {
   const { login } = memory();
   const log = login();
   log.record(apple, answer(apple));
@@ -75,10 +76,34 @@ test('word attempts and corrections are recap evidence only until the test is sa
   const recap = today(log);
   assert.equal(recap.total, 0);
   assert.deepEqual(recap.entries.map(e => e.category), ['first', 'corrected', 'guided', 'shown']);
-  log.complete(round('saved', 4));
+  log.complete({ ...round('saved', 4), correctCount: 3, eligibleWordIds: [apple.id, book.id, friend.id] });
   log.record(school, answer(school));
-  assert.equal(today(log).total, 4);
+  assert.equal(today(log).total, 3);
   assert.deepEqual(today(log).entries, recap.entries);
+});
+
+test('a completed all-reveal round has zero credit before and after sync or reload', () => {
+  const { login } = memory();
+  const log = login();
+  log.complete({ ...round('copies', 20), correctCount: 0, eligibleWordIds: [] });
+  assert.deepEqual(today(login()), { total: 0, entries: [], hasCompletedRound: true });
+  const remote = { user_id: 'A', day, rounds: { copies: 0, earlier: 6 }, total: 6 };
+  log.reconcile(remote, day);
+  assert.equal(today(log).total, 6);
+  log.complete({ ...round('second', 10), correctCount: 4, eligibleWordIds: words.map(word => word.id) });
+  log.reconcile({ ...remote, rounds: { ...remote.rounds, second: 4 }, total: 10 }, day);
+  log.reconcile(remote, day);
+  assert.equal(today(login()).total, 10);
+});
+
+test('old pending rounds without eligibility metadata count only original correct answers', () => {
+  const { login } = memory();
+  const log = login();
+  log.complete({ ...round('old', 12), correctCount: 9 });
+  log.complete({ ...round('old-copies', 20), correctCount: 0 });
+  assert.equal(today(login()).total, 9);
+  log.reconcile({ user_id: 'A', day, rounds: { old: 9, 'old-copies': 0 }, total: 9 }, day);
+  assert.equal(today(log).total, 9);
 });
 
 test('a reveal with no submission, an invalid time, or a mismatched word is not a first attempt', () => {
@@ -87,7 +112,7 @@ test('a reveal with no submission, an invalid time, or a mismatched word is not 
   log.record(apple, { ...answer(apple), submitted: false });
   log.record(book, answer(friend));
   log.record(friend, answer(friend, {}, NaN));
-  assert.deepEqual(today(log), { total: 0, entries: [] });
+  assert.deepEqual(today(log), unstarted);
 });
 
 test('first attempts are unique across batches, separate across languages and accounts', () => {
@@ -99,7 +124,7 @@ test('first attempts are unique across batches, separate across languages and ac
   log.record(duplicate, answer(duplicate));
   log.record(other, answer(other));
   assert.deepEqual(today(login()).entries.map(e => [e.key, e.category]), [['en:apple','corrected'], ['fr:apple','first']]);
-  assert.deepEqual(today(login('B')), { total: 0, entries: [] });
+  assert.deepEqual(today(login('B')), unstarted);
 });
 
 test('dialogues, other accounts, malformed events, and anonymous use cannot inflate the count', () => {
@@ -108,6 +133,9 @@ test('dialogues, other accounts, malformed events, and anonymous use cannot infl
   login(null).complete(round('no-session', 8));
   login(null).record(friend, answer(friend));
   for (const event of [round('dialogue:cloze:a', 10), round('dialogue:dictation:b', 9),
+    round('empty', 0), { ...round('invalid', 10), correctCount: 11 },
+    { ...round('mismatch', 10), correctCount: 0, eligibleWordIds: ['apple'] },
+    { ...round('negative', 10), correctCount: -1 },
     round('', 1), round('neg', -1), round('large', 10001), round('float', 3.2), { ...round('other', 1), userId: 'B' }]) {
     log.complete(event);
   }
@@ -157,7 +185,7 @@ test('Beijing midnight resets the display and old replies cannot undo later prog
   const next = '2027-01-01';
   log.complete(round('old', 9));
   log.record(apple, answer(apple));
-  assert.deepEqual(dictationForDay(log.getSnapshot(), next), { total: 0, entries: [] });
+  assert.deepEqual(dictationForDay(log.getSnapshot(), next), unstarted);
   log.record(book, answer(book, {}, midnight));
   log.complete(round('new', 1, next));
   log.complete(round('stale', 3));
@@ -178,16 +206,20 @@ test('different tabs can record first attempts and completed rounds in either or
   assert.deepEqual(today(login()).entries.map(e => e.text), ['apple', 'book']);
 });
 
-test('old caches preserve the recap but cannot manufacture completed tests or restore a goal', () => {
-  for (const version of ['v1', 'v2']) {
+test('old caches preserve first attempts without reusing unfiltered counts or restoring a goal', () => {
+  for (const version of ['v1', 'v2', 'v3']) {
     const { login, values } = memory();
     const entries = [{ key: 'en:apple', text: 'apple', category: 'corrected' }];
-    values.set('classic.daily.' + version + ':A', JSON.stringify({ day, target: 12, selectedIds: ['apple'], entries }));
+    const oldKey = 'classic.daily.' + version + ':A';
+    const oldValue = JSON.stringify({ day, target: 12, selectedIds: ['apple'], entries, rounds: { old: 12 }, legacy: 2 });
+    values.set(oldKey, oldValue);
     const log = login();
-    assert.deepEqual(today(log), { total: 0, entries });
+    assert.deepEqual(today(log), { ...unstarted, entries });
     log.complete(round('new', 2));
-    assert.deepEqual(today(login()), { total: 2, entries });
-    assert.doesNotMatch(values.get('classic.daily.v3:A')!, /target|selectedIds/);
+    log.reconcile({ user_id: 'A', day, rounds: { old: 3 }, total: 3 }, day);
+    assert.deepEqual(today(login()), { total: 5, entries, hasCompletedRound: true });
+    assert.doesNotMatch(values.get('classic.daily.v4:A')!, /target|selectedIds/);
+    assert.equal(values.get(oldKey), oldValue);
   }
 });
 
@@ -206,7 +238,7 @@ test('broken caches have no effect on the next test', () => {
   const { login, values } = memory();
   for (const raw of ['{', 'null', JSON.stringify({ day, entries: [null] }),
     JSON.stringify({ day, rounds: { wrong: -1 }, legacy: -1, entries: [] })]) {
-    values.set('classic.daily.v3:A', raw);
+    values.set('classic.daily.v4:A', raw);
     const log = login();
     assert.equal(today(log).total, 0);
     log.complete(round('saved', 5));
@@ -214,13 +246,16 @@ test('broken caches have no effect on the next test', () => {
   }
 });
 
-test('results use accumulated volume and never promise an actual rank', () => {
-  assert.match(dictationProgress(5, true), /累计听写 5 个词.*再练 5 个词/);
-  assert.match(dictationProgress(9, true), /再练 1 个词/);
+test('results explain eligibility without promising an actual rank', () => {
+  assert.match(dictationRankRule(true), /当天累计拼对 10 个词.*看过答案的词不算/);
+  assert.match(dictationRankRule(false), /10 words correctly.*answer shown/);
+  assert.match(dictationProgress(0, true), /有效听写 0 个词.*再拼对 10 个词/);
+  assert.match(dictationProgress(5, true), /有效听写 5 个词.*再拼对 5 个词/);
+  assert.match(dictationProgress(9, true), /再拼对 1 个词/);
   for (const count of [10, 12]) {
     const message = dictationProgress(count, true);
     assert.match(message, /已达到上榜词数/);
-    assert.doesNotMatch(message, /再练|已上榜|目标/);
+    assert.doesNotMatch(message, /再拼对|已上榜|目标/);
     assert.match(dictationProgress(count, false), /minimum reached/);
   }
 });

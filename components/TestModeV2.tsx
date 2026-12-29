@@ -511,7 +511,8 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     const ready = failed.size ? queue.filter(word => !failed.has(word.id)) : queue;
     if (ready.length !== readyCount) return;
     if (failed.size) setQueue(ready);
-    roundIdRef.current = crypto.randomUUID();
+    // Old tabs sharing the offline queue must not downgrade a new test to v1.
+    roundIdRef.current = `classic-v2-${crypto.randomUUID()}`;
     startedAt.current = Date.now();
     setIsStarted(true);
   }, [canStart, readyCount, queue, missingResources.audio]);
@@ -1113,7 +1114,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
               {!resolved && !unsaved && (
                 <p id="classic-reveal-note" className="mt-2 text-xs text-gray-400">
                   {audioFailed ? copy('重试录音不会用掉答题机会。', 'Retrying audio does not use a try.')
-                    : copy('按 Enter 检查。点「看答案」后，要照着拼对一遍才能继续。', 'Press Enter to check. After showing the answer, copy it correctly to continue.')}
+                    : copy('按 Enter 检查。点「看答案」后，这个词不计分，要照着拼对一遍才能继续。', 'Press Enter to check. Showing the answer earns no points. Copy it correctly to continue.')}
                 </p>
               )}
             </div>

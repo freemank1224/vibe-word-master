@@ -72,6 +72,7 @@ export const mergeStats = (
   const merged: DayStatsWithVersion = {
     date: server.date,  // Always use server date as source of truth
     total: Math.max(local.total, server.total),
+    revealed_count: Math.max(local.revealed_count ?? 0, server.revealed_count ?? 0),
     correct: Math.max(local.correct, server.correct),
     points: Math.max(local.points || 0, server.points || 0),
     version: Math.max(local.version || 0, server.version || 0),

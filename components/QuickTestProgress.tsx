@@ -10,16 +10,16 @@ const labels = {
   shown: ['看过答案', 'Answer shown', 'text-violet-300'],
 };
 
-export function QuickTestProgress({ total, entries }: ReturnType<typeof dictationForDay>) {
+export function QuickTestProgress({ total, entries, hasCompletedRound }: ReturnType<typeof dictationForDay>) {
   const { isZh } = useLanguage();
   const t = (zh: string, en: string) => isZh ? zh : en;
   const recap = useRef<HTMLDialogElement>(null);
-  if (!total && !entries.length) return null;
+  if (!hasCompletedRound && !entries.length) return null;
 
   return (
     <div className="mb-4 flex items-center justify-between text-sm font-semibold">
-      {total > 0 && <span className="text-text-light">
-        {t('今天已听写', 'Today')} <span className="font-mono text-electric-green">{total}</span> {t('个词', total === 1 ? 'word' : 'words')}
+      {hasCompletedRound && <span className="text-text-light">
+        {isZh && '今日有效听写 '}<span className="font-mono text-electric-green">{total}</span> {t('个词', total === 1 ? 'word counted today' : 'words counted today')}
       </span>}
       {entries.length > 0 && <>
         <button type="button" className="text-electric-blue hover:text-white" aria-haspopup="dialog"
@@ -27,7 +27,7 @@ export function QuickTestProgress({ total, entries }: ReturnType<typeof dictatio
         <dialog className="m-auto w-[470px] max-h-[88vh] rounded-3xl border border-mid-charcoal bg-light-charcoal px-9 pt-5 pb-7 text-center text-white backdrop:bg-black/75 backdrop:backdrop-blur-sm" ref={recap} aria-labelledby="daily-recap-title">
           <DailyCompanion pose="celebrate" size={100} />
           <h2 className="font-display-cn text-3xl" id="daily-recap-title">{t('今天的收获', 'Today’s words')}</h2>
-          <p className="mt-2 text-gray-300">{t('每个词只展示今天在这台设备上第一次练习的结果。', 'Your first try at each word on this device today.')}</p>
+          <p className="mt-2 text-gray-300">{t('这里显示今天在本机首次试拼的结果。看过答案的词不计入有效听写。', 'Your first try at each word on this device today. Words you copied after seeing the answer don’t count toward the leaderboard.')}</p>
           <ul className="my-5 max-h-[264px] overflow-y-auto overscroll-contain divide-y divide-white/10 text-left focus-visible:outline-electric-blue" tabIndex={entries.length > 5 ? 0 : undefined}>
             {entries.map(({ key, text, category }) => (
               <li key={key} className="flex items-center justify-between gap-4 py-2.5">

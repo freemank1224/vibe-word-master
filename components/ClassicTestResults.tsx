@@ -66,8 +66,8 @@ function ResultsDetails({ items, summary, repaired, correct }: Pick<Props, 'item
         <dl className="ctr-metrics">
           {metrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
         </dl>
-        <p>{isZh ? `原测得分里，答题占 ${100 - speed}%，速度占 ${speed}%。加练不计分。`
-          : `Answers count for ${100 - speed}% and speed for ${speed}%. Extra practice is unscored.`}</p>
+        <p>{isZh ? `答题占 ${100 - speed}%，速度占 ${speed}%。只有原测答对的词才算速度奖励、上榜词数和难度分。加练不计分。`
+          : `Answers count for ${100 - speed}% and speed for ${speed}%. Only correct test answers count toward speed, leaderboard words and difficulty points. Practice is unscored.`}</p>
         <h3>{isZh ? '单词用时统计' : 'Word timing'} <span>{isZh ? '点卡片看中文' : 'Flip a card for its meaning'}</span></h3>
         <div className="ctr-cards">
           {items.map(item => {
@@ -342,8 +342,13 @@ export function ClassicTestResults({ items, todayCount, summary, saveState, prac
               ))}
             </dl>
           </div>
-          {due > 0 && <p className="ctr-due">{isZh ? '到期复习' : 'Due reviews'} {reviewed}/{due}
-            {reviewed !== due && (isZh ? ' · 看答案前没试拼的词不计入' : ' · Only attempts before seeing the answer count')}</p>}
+          {(due > 0 || copied > 0) && <p className="ctr-due">
+            {due > 0 && <>{isZh ? '到期复习' : 'Due reviews'} {reviewed}/{due}
+              {reviewed !== due && (isZh ? '（先试拼才算复习）' : ' (attempts only)')}</>}
+            {due > 0 && copied > 0 && ' · '}
+            {copied > 0 && (isZh ? '看过答案的词不计分、不发金币，也不计入榜单。'
+              : 'Revealed words earn no points or coins and do not count toward the leaderboard.')}
+          </p>}
           {saveState === 'saved' &&
             <p className="mt-3 text-center text-base text-gray-300">
               {isZh ? `本轮得分 ${summary.totalScore} 分。` : `This round: ${summary.totalScore} points. `}{dictationProgress(todayCount, isZh)}

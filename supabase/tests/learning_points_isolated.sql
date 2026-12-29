@@ -56,15 +56,15 @@ begin
   perform set_config('request.jwt.claim.sub',learner::text,true);
   perform public.record_test_event_v1('closed',
     (d::timestamp at time zone 'Asia/Shanghai') - interval '1 second',10,10,25.08,learner);
-  receipt := public.record_test_event_v1('nine',at_time,9,8,23.54,learner);
-  if not (receipt @> '{"total_tests":9,"correct_tests":8,"total_points":23.54,"coins_awarded":3,"already_recorded":false}')
+  receipt := public.record_test_event_v1('nine',at_time,9,9,23.54,learner);
+  if not (receipt @> '{"total_tests":9,"correct_tests":9,"total_points":23.54,"coins_awarded":3,"already_recorded":false}')
     or not exists(select from public.get_leaderboard(d-1) where user_id=learner and total_score=325)
     or exists(select from public.get_leaderboard(d) where user_id=learner)
     then raise exception 'Nine words must earn points and coins without ranking: %',receipt; end if;
-  receipt := public.record_test_event_v1('nine',at_time,9,8,23.54,learner);
+  receipt := public.record_test_event_v1('nine',at_time,9,9,23.54,learner);
   if not (receipt @> '{"total_tests":9,"coins_awarded":0,"already_recorded":true}')
     or not exists(select from public.daily_stats where user_id=learner and date=d and total_count=9
-      and correct_count=8 and total_points=23.54)
+      and correct_count=9 and total_points=23.54)
     or (select count(*) from public.daily_test_records where user_id=learner and test_date=d)<>1
     or (select count(*) from public.coin_transactions where user_id=learner and type='quiz_score'
       and reference='nine' and delta=3)<>1
@@ -91,9 +91,9 @@ begin
   perform set_config('request.jwt.claim.sub',learner::text,true);
   perform public.record_test_event_v1('tenth',at_time,1,1,2.87,learner);
   receipt := public.record_test_event_v1('tenth',at_time,1,1,2.87,learner);
-  if not (receipt @> '{"total_tests":10,"correct_tests":9,"total_points":26.41,"coins_awarded":0,"already_recorded":true}')
+  if not (receipt @> '{"total_tests":10,"correct_tests":10,"total_points":26.41,"coins_awarded":0,"already_recorded":true}')
     or not exists(select from public.get_leaderboard(d) where user_id=learner and tests_completed=10
-      and test_count_score=25 and accuracy_score=270 and total_score=295)
+      and test_count_score=25 and accuracy_score=300 and total_score=325)
     or exists(select from public.get_leaderboard(d) where user_id=b)
     then raise exception 'Exactly ten must rank all ten once and only for the right user'; end if;
 
@@ -166,10 +166,11 @@ begin
      and total_score=20 and difficulty_score=0 and accuracy_score=0)
     then raise exception 'Legacy batch, edit or zero-credit scoring failed'; end if;
   perform set_config('request.jwt.claim.sub',b::text,true);
-  perform public.record_test_event_v1('many',at_time,100,72,206.9,b);
-  -- Now all 111 answers contribute, including the nine earlier ordinary words.
+  perform public.record_test_event_v1('many',at_time,125,100,270,b);
+  -- 105 valid ordinary spellings and two dialogue questions reach the cap.
+  -- A v1 event has no eligible IDs, so an unrelated tested word cannot raise difficulty.
   if not exists(select from public.get_leaderboard() where user_id=b and test_count_score=250
-    and accuracy_score=213.51 and difficulty_score=10 and total_score=473.51 and tests_completed=111)
+    and accuracy_score=236.03 and difficulty_score=0 and total_score=486.03 and tests_completed=107)
     then raise exception 'Cap or fractional score failed'; end if;
   if exists(select from public.get_leaderboard() where total_score is distinct from
     test_count_score+new_words_score+accuracy_score+difficulty_score)
@@ -191,14 +192,14 @@ begin
   perform set_config('request.jwt.claim.sub',b::text,true);
   perform public.record_test_event_v1('dialogue:dictation:zero',at_time,4,0,0,b);
   if public.get_my_daily_dictation_v1() is distinct from
-    jsonb_build_object('user_id',b,'day',d,'total',109,'rounds','{"classic":1,"eight-more":8,"many":100}'::jsonb)
+    jsonb_build_object('user_id',b,'day',d,'total',105,'rounds','{"classic":1,"eight-more":4,"many":100}'::jsonb)
     then raise exception 'Dialogue or a previous day changed ordinary dictation progress'; end if;
   perform set_config('request.jwt.claim.sub',learner::text,true);
   if public.get_my_daily_dictation_v1() is distinct from
     jsonb_build_object('user_id',learner,'day',d,'total',10,'rounds','{"nine":9,"tenth":1}'::jsonb)
     then raise exception 'A retry, another account or a previous day leaked into the round list'; end if;
   -- Legacy daily totals can include ordinary tests without matching event IDs.
-  update public.daily_stats set total_count=total_count+2 where user_id=learner and date=d;
+  update public.daily_stats set total_count=total_count+2,correct_count=correct_count+2 where user_id=learner and date=d;
   if public.get_my_daily_dictation_v1() is distinct from
     jsonb_build_object('user_id',learner,'day',d,'total',12,'rounds','{"nine":9,"tenth":1}'::jsonb)
     then raise exception 'Daily progress lost pre-ledger completions'; end if;

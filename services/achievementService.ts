@@ -1,5 +1,5 @@
-import { DayStats, WordEntry, InputSession } from '../types';
-import { getShanghaiDateString } from '../utils/timezone';
+import type { DayStats, WordEntry, InputSession } from '../types.ts';
+import { getShanghaiDateString } from '../utils/timezone.ts';
 
 export interface Achievement {
   id: string;
@@ -129,7 +129,8 @@ const calculateLearningStreak = (sessions: InputSession[], dailyStats?: DayStats
 
   if (dailyStats && dailyStats.length > 0) {
     dailyStats.forEach(stat => {
-      if ((stat.total || 0) > 0) {
+      // A copy-only day is practice history, not a streak achievement or coin reward.
+      if (stat.correct > 0 || (stat.total || 0) > (stat.revealed_count ?? 0)) {
         activeDates.add(stat.date);
       }
     });

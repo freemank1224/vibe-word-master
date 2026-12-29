@@ -59,7 +59,14 @@ export interface CompletedTestWordResult {
   averageCharsPerMinute: number;
 }
 
-export interface CompletedTestSummary {
+/** Both arrays are empty for an all-revealed test. Legacy and dialogue rounds omit them. */
+export interface ClassicEligibility {
+  eligibleWordIds?: string[];
+  /** The queued error count for each eligible word, in the same order as its ID. */
+  eligibleErrorCounts?: number[];
+}
+
+export interface CompletedTestSummary extends ClassicEligibility {
   roundId?: string;
   occurredAt?: number;
   results: CompletedTestWordResult[];
@@ -215,6 +222,8 @@ export interface DayStats {
   date: string; // YYYY-MM-DD
   total: number;
   correct: number;
+  /** Completed classic questions where the spelling was revealed. Absent on legacy days. */
+  revealed_count?: number;
   /** Session scores earned in tests. Daily ranking points are settled separately. */
   points?: number;
   is_frozen?: boolean; // Whether this day's stats are frozen (immutable)
@@ -235,7 +244,7 @@ export interface DayStatsWithVersion extends DayStats {
  * Pending sync item for offline queue (Phase C)
  * Stores test data locally when sync fails, for retry when connection is restored
  */
-export interface PendingSyncItem {
+export interface PendingSyncItem extends ClassicEligibility {
   id: string;  // UUID for tracking
   userId?: string; // Missing only on legacy records whose owner is unknown.
   date: string;  // Test date (YYYY-MM-DD)

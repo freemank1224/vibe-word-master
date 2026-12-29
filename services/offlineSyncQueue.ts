@@ -11,11 +11,7 @@ const getQueue = () => queue ||= createPendingSyncQueue({
     if (error) throw error;
     return data.user?.id || null;
   },
-  send: async item => {
-    return recordTestAndSyncStats(item.testCount, item.correctCount, item.points, item.expectedVersion, {
-      eventId: item.id, occurredAt: item.timestamp, userId: item.userId!,
-    });
-  },
+  send: recordTestAndSyncStats,
 });
 
 export const getPendingSyncs = (userId: string) => getQueue().read(userId);

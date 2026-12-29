@@ -74,7 +74,9 @@ try {
   await syncLearningEvents(credentials.userId,transport,storage);
   assert.equal((await request(`words?id=eq.${wordId}&select=learning_revision`))[0].learning_revision,18);
   check('a second device with empty local storage repairs an abandoned append');
-  const stat=(eventId)=>rpc('record_test_event_v1',{p_event_id:eventId,p_occurred_at:new Date(at).toISOString(),p_test_count:10,p_correct_count:8,p_points:20,p_expected_user_id:credentials.userId});
+  // This two-day-old fixture can straddle the eligibility rollout. Use a
+  // fully eligible result so the concurrency assertions hold on both sides.
+  const stat=(eventId)=>rpc('record_test_event_v1',{p_event_id:eventId,p_occurred_at:new Date(at).toISOString(),p_test_count:10,p_correct_count:10,p_points:20,p_expected_user_id:credentials.userId});
   const wrongOwnerPayload={p_event_id:`${prefix}-wrong-owner`,p_occurred_at:new Date(at).toISOString(),p_test_count:10,p_correct_count:8,p_points:20,p_expected_user_id:randomUUID()};
   await assert.rejects(()=>rpc('record_test_event_v1',wrongOwnerPayload),/Test event account mismatch/);
   const {p_expected_user_id:_owner,...missingOwner}=wrongOwnerPayload;
@@ -86,7 +88,7 @@ try {
   check('12 parallel completion retries award once');
   await Promise.all(statsIds.slice(1).map(stat));
   const receipt=await stat(statsIds[0]);
-  assert.equal(receipt.total_tests,baseline.total_count+50);assert.equal(receipt.correct_tests,baseline.correct_count+40);assert.equal(Number(receipt.total_points),Number(baseline.total_points)+100);
+  assert.equal(receipt.total_tests,baseline.total_count+50);assert.equal(receipt.correct_tests,baseline.correct_count+50);assert.equal(Number(receipt.total_points),Number(baseline.total_points)+100);
   const ledger=await request(`coin_transactions?user_id=eq.${credentials.userId}&reference=like.${prefix}*&select=delta,reference`);
   assert.equal(ledger.length,5);assert.equal(ledger.reduce((sum,x)=>sum+x.delta,0),15);
   check('4 concurrent distinct completions add without lost updates');

@@ -904,8 +904,9 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
           stats.forEach((s: any) => {
               serverStatsMap[s.date] = {
                   date: s.date,
-                  total: s.total_count || s.total,
-                  correct: s.correct_count || s.correct,
+                  total: s.total_count ?? s.total ?? 0,
+                  correct: s.correct_count ?? s.correct ?? 0,
+                  revealed_count: s.revealed_count ?? 0,
                   points: s.total_points ?? s.points ?? 0,
                   is_frozen: s.is_frozen || s.date < shanghaiToday,
                   version: s.version,
@@ -944,6 +945,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
         setDailyStats(prev => resolveStatsUpdate(prev, rows.map(row => ({
           date: row.date, total: row.total_count ?? row.total ?? 0,
           correct: row.correct_count ?? row.correct ?? 0, points: row.total_points ?? row.points ?? 0,
+          revealed_count: row.revealed_count ?? 0,
           version: row.version, updated_at: row.updated_at, is_frozen: row.is_frozen,
         }))));
         void refreshCoinBalance();
@@ -1138,19 +1140,25 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
     if (completedStatsRef.current.has(roundKey)) return;
     const date = getShanghaiDateString(occurredAt);
     // Persist before any request or optimistic UI. The same ID is used for every retry and reward.
-    const added = await enqueuePendingSync({
+    const event = {
       id, userId, date, timestamp: occurredAt, testCount, correctCount, points,
       expectedVersion: dailyStats[date]?.version ?? 0,
-    });
+      ...('results' in summary && {
+        eligibleWordIds: summary.eligibleWordIds,
+        eligibleErrorCounts: summary.eligibleErrorCounts,
+      }),
+    };
+    const added = await enqueuePendingSync(event);
     completedStatsRef.current.add(roundKey);
     if (authUserIdRef.current !== userId) return;
     if ('results' in summary) {
-      dictation.complete({ userId, id, date, testCount });
+      dictation.complete(event);
       setReviewClock(Date.now());
     }
     if (added) setDailyStats(prev => {
       const current = prev[date] || { date, total: 0, correct: 0, points: 0 };
       return { ...prev, [date]: { ...current, total: current.total + testCount,
+        revealed_count: (current.revealed_count ?? 0) + ('results' in summary ? testCount - correctCount : 0),
         correct: current.correct + correctCount, points: (current.points || 0) + points } };
     });
     setPendingSyncCount(getPendingSyncCount(userId));

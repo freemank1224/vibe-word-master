@@ -8,6 +8,7 @@ import {
 export { DICTIONARY_CONFIG, fetchLocalWordList, type LibraryVerificationResult };
 import {
   InputSession,
+  PendingSyncItem,
   PuzzleGameSummary,
   PuzzleLeaderboardEntry,
   PuzzleLeaderboardMetric,
@@ -29,7 +30,7 @@ import { aiService } from './ai';
 import { getShanghaiDateString } from '../utils/timezone';
 import { WORD_LEARNING_CONFIG } from '../config/wordLearningConfig';
 import { overlayLearningProgress } from './learningRecordStore';
-import { parseTestStatsReceipt, validateTestStatsEvent } from './testStatsEvents';
+import { parseTestStatsReceipt, testStatsRequest } from './testStatsEvents';
 import { adaptiveWordSelector } from './adaptiveWordSelector';
 import { updateReviewState, getReviewSchedule, type ReviewState } from './reviewScheduler';
 import { readForCurrentIdentity, mapWordLearningProgress, type UserReadContext } from './userDataReads.ts';
@@ -477,39 +478,13 @@ export const syncDailyStats = async () => {
     }
 };
 
-/**
- * ✨ NEW: Record a test session and incrementally update statistics
- * This is the preferred method for recording test results
- * @param userId - User ID
- * @param testCount - Number of words tested in this session
- * @param correctCount - Number of correct answers in this session
- * @param points - Points earned in this session
- * @returns The updated aggregated statistics
- */
-export const recordTestAndSyncStats = async (
-  testCount: number,
-  correctCount: number,
-  points: number,
-  expectedVersion: number | undefined,
-  event: { eventId: string; occurredAt: number; userId: string },
-) => {
-  const item = {
-    id: event.eventId, userId: event.userId, timestamp: event.occurredAt,
-    date: getShanghaiDateString(event.occurredAt), testCount, correctCount, points,
-    expectedVersion: expectedVersion ?? 0,
-  };
-  validateTestStatsEvent(item);
+/** Send the frozen event as queued, including the original eligible words and their difficulty. */
+export const recordTestAndSyncStats = async (item: PendingSyncItem) => {
+  const { name, args } = testStatsRequest(item);
   const { data: { user }, error: authError } = await supabase.auth.getUser();
-  if (authError || user?.id !== event.userId) throw new Error('统计记录与当前登录账号不匹配。');
-  const { data, error } = await supabase.rpc('record_test_event_v1', {
-    p_expected_user_id: event.userId,
-    p_event_id: event.eventId,
-    p_occurred_at: new Date(event.occurredAt).toISOString(),
-    p_test_count: testCount,
-    p_correct_count: correctCount,
-    p_points: points,
-  });
-  // Retrying a non-idempotent legacy RPC can award a completed test twice.
+  if (authError || user?.id !== item.userId) throw new Error('统计记录与当前登录账号不匹配。');
+  // Keep the original RPC on retry. Downgrading a new round would lose eligibility.
+  const { data, error } = await supabase.rpc(name, args);
   if (error) throw new Error(`统计记录仍待同步：${error.message}`);
   const receipt = parseTestStatsReceipt(data, item);
   notifyLearningPointsChanged();

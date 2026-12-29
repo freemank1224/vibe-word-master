@@ -1,4 +1,5 @@
 import { WORD_LEARNING_CONFIG } from '../config/wordLearningConfig.ts';
+import { isEligibleClassicAnswer, type ClassicAnswerOutcome } from '../utils/classicResults.ts';
 import { isHomophonePair, normalizeSpelling } from '../utils/classicSpelling.ts';
 import type { CompletedTestSummary, CompletedTestWordResult, WordEntry } from '../types.ts';
 import type { LearningResult } from './learningRecordStore.ts';
@@ -43,13 +44,33 @@ const calculateTimeEfficiencyRatio = (totalChars: number, totalWords: number, to
 // Freeze once at the last formal answer. Reading feedback, retrying a save
 // and optional practice must never change the original time, ID or points.
 export function buildClassicSummary(
-  roundId: string, occurredAt: number, queue: WordEntry[], resultList: CompletedTestWordResult[],
+  roundId: string, occurredAt: number, queue: WordEntry[], resultList: (CompletedTestWordResult & ClassicAnswerOutcome)[],
 ): CompletedTestSummary {
-  const totalTimeMs = resultList.reduce((sum, result) => sum + result.timeSpentMs, 0);
-  const rawPoints = resultList.reduce((sum, result) => sum + result.score, 0);
-  const maxPoints = queue.length * WORD_LEARNING_CONFIG.scoring.fullScore;
-  const totalChars = queue.reduce((sum, word) => sum + word.text.length, 0);
-  const timeEfficiencyRatio = calculateTimeEfficiencyRatio(totalChars, queue.length, totalTimeMs);
+  // Keep the complete answer history for accuracy and elapsed time. Only words
+  // spelled before a reveal contribute points, speed, coins or ranking credit.
+  const results = resultList.map(answer => {
+    const { id, score, timeSpentMs, averageCharsPerMinute } = answer;
+    const correct = isEligibleClassicAnswer(answer);
+    return { id, correct, score: correct ? score : 0, timeSpentMs, averageCharsPerMinute };
+  });
+  const totalTimeMs = results.reduce((sum, result) => sum + result.timeSpentMs, 0);
+  const rawPoints = results.reduce((sum, result) => sum + result.score, 0);
+  const byId = new Map(results.map(result => [result.id, result]));
+  const eligibleWordIds: string[] = [];
+  const eligibleErrorCounts: number[] = [];
+  let eligibleChars = 0;
+  let eligibleTimeMs = 0;
+  for (const word of queue) {
+    const answer = byId.get(word.id);
+    if (!answer?.correct) continue;
+    eligibleWordIds.push(word.id);
+    // Freeze the word's difficulty before this test. Later mistakes cannot raise it.
+    eligibleErrorCounts.push(Number.isFinite(word.error_count) ? clamp(word.error_count, 0, 1_000_000) : 0);
+    eligibleChars += word.text.length;
+    eligibleTimeMs += answer.timeSpentMs;
+  }
+  const maxPoints = eligibleWordIds.length * WORD_LEARNING_CONFIG.scoring.fullScore;
+  const timeEfficiencyRatio = calculateTimeEfficiencyRatio(eligibleChars, eligibleWordIds.length, eligibleTimeMs);
   const timeBonusPoints = maxPoints * WORD_LEARNING_CONFIG.scoring.timeBonusWeight * timeEfficiencyRatio;
   const totalScore = (rawPoints * (1 - WORD_LEARNING_CONFIG.scoring.timeBonusWeight)) + timeBonusPoints;
   const durations = resultList.map(result => result.timeSpentMs).filter(duration => duration > 0);
@@ -60,9 +81,9 @@ export function buildClassicSummary(
   return {
     roundId,
     occurredAt,
-    results: resultList.map(({ id, correct, score, timeSpentMs, averageCharsPerMinute }) => ({
-      id, correct, score, timeSpentMs, averageCharsPerMinute,
-    })),
+    results,
+    eligibleWordIds,
+    eligibleErrorCounts,
     totalTimeMs,
     rawPoints: Number(rawPoints.toFixed(2)),
     timeBonusPoints: Number(timeBonusPoints.toFixed(2)),

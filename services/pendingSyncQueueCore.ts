@@ -36,6 +36,11 @@ export function createPendingSyncQueue(deps: {
       for (const field of ['date', 'timestamp', 'testCount', 'correctCount', 'points'] as const) {
         if (old[field] !== item[field]) throw new Error('同一测试事件的内容发生变化。');
       }
+      if (old.eligibleWordIds?.length !== item.eligibleWordIds?.length
+        || old.eligibleWordIds?.some((id, i) => id !== item.eligibleWordIds?.[i]
+          || (old.eligibleErrorCounts?.[i] ?? 0) !== (item.eligibleErrorCounts?.[i] ?? 0))) {
+        throw new Error('同一测试事件的有效听写词或难度发生变化。');
+      }
       return false;
     }
     write(item.userId, [...items, { ...item, retryCount: 0 }]);

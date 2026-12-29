@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPendingSyncQueue, pendingSyncKey, type NewPendingSync } from '../pendingSyncQueueCore.ts';
-import { parseTestStatsReceipt } from '../testStatsEvents.ts';
+import { parseTestStatsReceipt, testStatsRequest } from '../testStatsEvents.ts';
 import { getShanghaiDateString } from '../../utils/timezone.ts';
 
 const timestamp = Date.parse('2026-10-21T15:59:59Z');
@@ -21,6 +21,86 @@ test('stable event ID deduplicates enqueue and rejects changing its contents', (
   assert.equal(queue.enqueue(event()), false);
   assert.throws(() => queue.enqueue({ ...event(), points: 100 }));
   assert.equal(queue.read('alice').length, 1);
+});
+
+const mixed = (): NewPendingSync => ({
+  ...event(), correctCount: 2, points: 4.11,
+  eligibleWordIds: ['word-a', 'word-b'], eligibleErrorCounts: [1.5, 0],
+});
+
+test('all reveals retain the raw completion and explicitly send zero eligible words through v2', async () => {
+  const sent: ReturnType<typeof testStatsRequest>[] = [];
+  const { queue } = fixture(async item => {
+    sent.push(testStatsRequest(item));
+    return { ...receipt(), correct_tests: 0, total_points: 0, coins_awarded: 0 };
+  });
+  const allShown = { ...event(), correctCount: 0, points: 0, eligibleWordIds: [], eligibleErrorCounts: [] };
+  queue.enqueue(allShown);
+  assert.throws(() => queue.enqueue({ ...event(), correctCount: 0, points: 0 }));
+  const result = await queue.process('alice');
+  assert.equal(result.success, 1);
+  assert.equal(result.receipts[0].coins_awarded, 0);
+  assert.deepEqual(sent, [{
+    name: 'record_classic_test_event_v2',
+    args: {
+      p_expected_user_id: 'alice', p_event_id: allShown.id, p_occurred_at: new Date(timestamp).toISOString(),
+      p_test_count: 10, p_correct_count: 0, p_points: 0, p_eligible_word_ids: [], p_eligible_error_counts: [],
+    },
+  }]);
+});
+
+test('a mixed round keeps its original eligible words and difficulty on retry after a lost response', async () => {
+  const attempts: ReturnType<typeof testStatsRequest>[] = [];
+  const { queue, state } = fixture(async item => {
+    attempts.push(testStatsRequest(item));
+    if (attempts.length === 1) throw new Error('lost response');
+    return { ...receipt(), correct_tests: 2, total_points: 4.11, coins_awarded: 0 };
+  });
+  const original = mixed();
+  queue.enqueue(original);
+  original.eligibleErrorCounts![0] = 7;
+  assert.equal((await queue.process('alice')).failed, 1);
+  assert.equal(queue.enqueue(mixed()), false);
+  assert.throws(() => queue.enqueue(original));
+  assert.throws(() => queue.enqueue({ ...mixed(), eligibleWordIds: ['word-b', 'word-a'] }));
+  state.now += 1000;
+  assert.equal((await queue.process('alice')).success, 1);
+  const request = testStatsRequest(mixed());
+  assert.equal(request.name, 'record_classic_test_event_v2');
+  assert.deepEqual(request.args.p_eligible_word_ids, ['word-a', 'word-b']);
+  assert.deepEqual(request.args.p_eligible_error_counts, [1.5, 0]);
+  assert.equal(request.args.p_test_count, 10);
+  assert.equal(request.args.p_correct_count, 2);
+  assert.deepEqual(attempts, [request, request]);
+  assert.deepEqual(queue.read('alice'), []);
+});
+
+test('old and dialogue events retain their original RPC and omit classic eligibility fields', () => {
+  for (const id of ['round-1', 'dialogue:cloze:1', 'dialogue:dictation:2']) {
+    const request = testStatsRequest(event(id));
+    assert.equal(request.name, 'record_test_event_v1');
+    assert.equal(request.args.p_event_id, id);
+    assert.equal('p_eligible_word_ids' in request.args, false);
+    assert.equal('p_eligible_error_counts' in request.args, false);
+  }
+  const request = testStatsRequest({ ...mixed(), eligibleErrorCounts: undefined });
+  assert.equal(request.name, 'record_classic_test_event_v2');
+  assert.deepEqual(request.args.p_eligible_error_counts, [0, 0]);
+});
+
+test('invalid eligibility never replaces or downgrades a queued completion', () => {
+  const { queue } = fixture();
+  queue.enqueue(event('original'));
+  for (const patch of [
+    { eligibleWordIds: ['word-a'] }, { eligibleWordIds: ['word-a', 'word-a'] },
+    { eligibleWordIds: ['word-a', ''] }, { eligibleWordIds: undefined },
+    { eligibleErrorCounts: [1] }, { eligibleErrorCounts: [-1, 2] },
+    { eligibleErrorCounts: [1e6 + 1, 0] }, { eligibleErrorCounts: [0, NaN] },
+    { id: 'dialogue:cloze:round' }, { correctCount: 0, eligibleWordIds: [], eligibleErrorCounts: [] },
+  ]) {
+    assert.throws(() => queue.enqueue({ ...mixed(), ...patch }));
+  }
+  assert.deepEqual(queue.read('alice').map(item => item.id), ['original']);
 });
 
 test('retry preserves original event date across Shanghai midnight', async () => {

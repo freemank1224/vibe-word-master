@@ -131,6 +131,23 @@ describe('Version Comparison', () => {
   });
 
   describe('resolveStatsUpdate', () => {
+    it('keeps the known reveal count through stale reports, mixed versions and repeated sync', () => {
+      const date = '2027-01-01';
+      const legacy: DayStats = { date, total: 4, correct: 0, version: 1 };
+      const copies: DayStats = { date, total: 10, correct: 0, revealed_count: 10, version: 2 };
+      const mixed: DayStats = { date, total: 12, correct: 1, revealed_count: 11, version: 3 };
+
+      const restored = resolveStatsUpdate({}, [copies]);
+      assert.equal(restored[date].revealed_count, 10);
+      const stale = resolveStatsUpdate(restored, [legacy]);
+      assert.equal(stale[date].revealed_count, 10);
+      assert.equal(stale[date].total, 10);
+      const updated = resolveStatsUpdate(stale, [mixed]);
+      assert.equal(updated[date].revealed_count, 11);
+      assert.equal(updated[date].total - updated[date].revealed_count!, 1);
+      assert.equal(resolveStatsUpdate(updated, [mixed])[date].revealed_count, 11);
+    });
+
     it('should use server data when no local data exists', () => {
       const local: Record<string, DayStatsWithVersion> = {};
       const serverStats: DayStats[] = [

@@ -53,45 +53,7 @@ export const claimDailyLoginReward = async (): Promise<DailyLoginReward | null> 
   }
 };
 
-/**
- * Award coins for a CLASSIC quiz round.
- *
- * Uses the same scale as the daily leaderboard (test_count + accuracy
- * components, 0-550 range) so the coin amount matches what users see
- * on the leaderboard: round(score / 100).
- *
- * A perfect 10-word test → 3 coins; 9/11 correct → 3 coins.
- * Matches user expectation: "328 leaderboard points → 3 coins".
- *
- * Idempotent: calling twice with the same roundId returns 0 (already awarded).
- * @returns number of coins actually awarded (0 if already awarded or error)
- */
-export const awardQuizCoins = async (
-  roundId: string,
-  correctCount: number,
-  wordCount: number,
-): Promise<number> => {
-  if (wordCount <= 0) return 0;
-  const testComponent = Math.min(wordCount / 100, 1) * 250;
-  const accuracyComponent = (correctCount / wordCount) * 300;
-  const delta = Math.round((testComponent + accuracyComponent) / 100);
-  if (delta <= 0) return 0;
-  try {
-    const { data, error } = await supabase.rpc('award_game_coins', {
-      p_type: 'quiz_score',
-      p_reference: roundId,
-      p_delta: delta,
-    });
-    if (error) {
-      console.error('[coinService] awardQuizCoins error:', error.message);
-      return 0;
-    }
-    return data?.awarded ? delta : 0;
-  } catch (e) {
-    console.error('[coinService] awardQuizCoins exception:', e);
-    return 0;
-  }
-};
+// Classic test rewards are settled exclusively by the test event transaction.
 
 /**
  * Award coins for a PUZZLE round. Internally computes Math.round(score/100).

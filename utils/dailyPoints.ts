@@ -3,16 +3,15 @@ import { WORD_LEARNING_CONFIG } from '../config/wordLearningConfig.ts';
 
 export function dictationRankRule(isZh: boolean) {
   const count = WORD_LEARNING_CONFIG.leaderboard.minimumDailyDictationWords;
-  return isZh ? `当天累计听写满 ${count} 个词才上榜，未满只计分。`
-    : `All tests earn points. Complete ${count} words across tests today to qualify for the board.`;
+  return isZh ? `当天累计拼对 ${count} 个词才上榜，看过答案的词不算。`
+    : `Spell ${count} words correctly across tests today to qualify. Words with the answer shown don’t count.`;
 }
 
 export function dictationProgress(total: number, isZh: boolean) {
-  if (!total) return dictationRankRule(isZh);
   const left = WORD_LEARNING_CONFIG.leaderboard.minimumDailyDictationWords - total;
-  if (isZh) return `今天累计听写 ${total} 个词，` + (left > 0
-    ? `再练 ${left} 个词就达到上榜要求啦。` : '已达到上榜词数。');
-  return `Today: ${total} ${total === 1 ? 'word' : 'words'}. ` + (left > 0
+  if (isZh) return `今日有效听写 ${total} 个词，` + (left > 0
+    ? `再拼对 ${left} 个词就达到上榜要求啦。` : '已达到上榜词数。');
+  return `${total} ${total === 1 ? 'word' : 'words'} counted today. ` + (left > 0
     ? `${left} more to reach the leaderboard minimum.` : 'Leaderboard word minimum reached.');
 }
 
