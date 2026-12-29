@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkClassicPractice, summarizeClassic, type ClassicResultItem } from '../../utils/classicResults.ts';
+import { checkClassicCopy, checkClassicPractice, summarizeClassic, type ClassicResultItem } from '../../utils/classicResults.ts';
 
 function item(name: string, overrides: Partial<ClassicResultItem> = {}): ClassicResultItem {
   return {
@@ -60,4 +60,24 @@ test('practice ignores empty, mixed-script and repeated wrong responses, then en
   assert.equal(checkClassicPractice(word, ' ＦＲＥＮＤ ', 'frend'), 'unchanged');
   assert.equal(checkClassicPractice(word, 'friand', 'frend'), 'shown');
   assert.equal(checkClassicPractice(word, 'ＦＲＩＥＮＤ', 'frend'), 'correct');
+});
+
+test('each required copy must match the entire model regardless of the optional practice limit', () => {
+  const failed = ['puff', 'flip', 'fluffy', 'ice cream'].map(text => item(text, {
+    correct: false, score: 0, wasRevealed: true, requiresCopy: true, hadMistake: true,
+  }));
+  const before = summarizeClassic(failed);
+  assert.equal(before.practice.length, 2);
+  for (const { word } of failed) {
+    assert.equal(checkClassicCopy(word, '  '), 'empty');
+    assert.equal(checkClassicCopy(word, '拼'), 'ime');
+    for (const miss of [word.text.slice(1), word.text + 'z', word.text.slice(0, -1), 'wrong']) {
+      assert.equal(checkClassicCopy(word, miss), 'retry');
+    }
+    assert.equal(checkClassicCopy(word, word.text), 'correct');
+  }
+  assert.equal(checkClassicCopy(failed[3].word, ' ＩＣＥ  Cream '), 'correct');
+  assert.deepEqual(summarizeClassic(failed), before);
+  assert.equal(before.correct, 0);
+  assert.equal(before.counts.shown, 4);
 });

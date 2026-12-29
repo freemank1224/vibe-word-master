@@ -7,6 +7,7 @@ export interface ClassicResultItem extends Omit<CompletedTestWordResult, 'id'> {
   usedDefinition: boolean;
   hadMistake: boolean;
   wasRevealed: boolean;
+  requiresCopy?: boolean;
   submitted: boolean;
   wasDue: boolean;
   progressMessage?: string;
@@ -53,12 +54,17 @@ export function summarizeClassic(items: readonly ClassicResultItem[]) {
   };
 }
 
-/** Only two distinct, non-empty submissions count. The first miss stays local to this card. */
-export function checkClassicPractice(word: WordEntry, raw: string, firstMiss?: string) {
+/** A visible model can be copied as many times as needed. Only a full match completes it. */
+export function checkClassicCopy(word: WordEntry, raw: string) {
   const answer = normalizeSpelling(raw);
   if (!answer) return 'empty';
   if (/^en(?:-|$)/i.test(word.language || 'en') && /\p{Script=Han}/u.test(answer)) return 'ime';
-  if (firstMiss && answer === normalizeSpelling(firstMiss)) return 'unchanged';
-  if (answer === normalizeSpelling(word.text)) return 'correct';
-  return firstMiss ? 'shown' : 'retry';
+  return answer === normalizeSpelling(word.text) ? 'correct' : 'retry';
+}
+
+/** Optional recall practice ends on the second distinct miss. */
+export function checkClassicPractice(word: WordEntry, raw: string, firstMiss?: string) {
+  const result = checkClassicCopy(word, raw);
+  if (result !== 'retry' || !firstMiss) return result;
+  return normalizeSpelling(raw) === normalizeSpelling(firstMiss) ? 'unchanged' : 'shown';
 }

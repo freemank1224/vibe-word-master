@@ -18,6 +18,7 @@ import { dictationRankRule } from '../utils/dailyPoints';
 import type { LearningResult } from '../services/learningRecordStore';
 import { playCompanionSound } from '../utils/companionSound';
 import { assessClassicInput, buildClassicSummary, classicLearningResult } from '../services/classicTest';
+import { checkClassicCopy } from '../utils/classicResults';
 import { meaningWithoutAnswer, needsMeaningContext, normalizeSpelling, spellingFeedback } from '../utils/classicSpelling';
 import { previousClassicProgress, rememberClassicProgress } from '../utils/classicProgress';
 import { ClassicTestResults, type ClassicResultItem } from './ClassicTestResults';
@@ -188,6 +189,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   const [showChineseHint, setShowChineseHint] = useState(false);
   const [usedDefinition, setUsedDefinition] = useState(false);
   const [misses, setMisses] = useState(0);
+  const [copyDone, setCopyDone] = useState(false);
   const [hintMisses, setHintMisses] = useState(0);
   const composing = useRef(false);
   const [manualContinue, setManualContinue] = useState(false);
@@ -211,6 +213,8 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   const currentWord = queue[currentIndex];
   const finished = isStarted && currentIndex === queue.length;
   const resolved = results[currentIndex];
+  const copying = !!resolved?.requiresCopy && !copyDone;
+  const wordComplete = !!resolved && !copying;
   const historyItems = useMemo(() => {
     if (!currentIndex || finished) return [];
     const latest = new Map(allWords.map(word => [word.id, word]));
@@ -404,7 +408,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   };
 
   const advance = useCallback(() => {
-    if (!resolved || !answerLocked.current || confirmExit) return;
+    if (!wordComplete || !answerLocked.current || confirmExit) return;
     answerLocked.current = false;
     stopAudio();
     setInputValue('');
@@ -415,6 +419,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     setShowChineseHint(false);
     setUsedDefinition(false);
     setMisses(0);
+    setCopyDone(false);
     setHintMisses(0);
     setFreeTry(false);
     setManualContinue(false);
@@ -427,7 +432,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     setLiveCharsPerMinute(0);
     setCurrentWordElapsedMs(0);
     setCurrentIndex(index => index + 1);
-  }, [confirmExit, resolved, stopAudio]);
+  }, [confirmExit, wordComplete, stopAudio]);
 
   const focusInput = useCallback(() => {
     field.current?.focus({ preventScroll: true });
@@ -435,9 +440,9 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   React.useLayoutEffect(() => {
     if (!isStarted || finished || confirmExit) return;
     if (stage.current) stage.current.scrollTop = 0;
-    if (resolved || unsaved) nextButton.current?.focus({ preventScroll: true });
+    if (wordComplete || unsaved) nextButton.current?.focus({ preventScroll: true });
     else focusInput();
-  }, [currentIndex, isStarted, finished, resolved, unsaved, confirmExit, focusInput]);
+  }, [currentIndex, isStarted, finished, wordComplete, copying, unsaved, confirmExit, focusInput]);
 
   useEffect(() => {
     if (!resolved?.correct || confirmExit || manualContinue || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -448,8 +453,8 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   }, [resolved, confirmExit, manualContinue, advance]);
 
   const requestExit = () => {
-    if (!isStarted || (summary && saveState === 'saved')) { onExit(); return; }
-    if (summary && saveState === 'saving') { if (!finished) advance(); return; }
+    if (!isStarted || (!copying && summary && saveState === 'saved')) { onExit(); return; }
+    if (!copying && summary && saveState === 'saving') { if (!finished) advance(); return; }
     setConfirmExit(true);
     dialogRef.current?.showModal();
   };
@@ -467,10 +472,17 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     const completed = [...results, item];
     setResults(completed);
     setStreak(item.correct ? streak + 1 : 0);
+    if (item.requiresCopy) {
+      setInputValue('');
+      setCorrection(undefined);
+      setNotice('');
+      setLiveCharsPerMinute(0);
+    }
     if (completed.length === queue.length) {
+      // Freeze the original outcome and duration now. Submit only after the last required copy.
       const round = buildClassicSummary(roundIdRef.current, attempt.occurredAt, queue, completed);
       setSummary(round);
-      void saveRound(round);
+      if (!item.requiresCopy) void saveRound(round);
     }
     rememberClassicProgress(userId, item.word, attempt.occurredAt, item.wasRevealed ? 'revealed'
       : item.hasUsedHint || item.usedDefinition ? 'hint' : item.hadMistake ? 'corrected' : 'independent');
@@ -677,13 +689,15 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
       className="m-auto w-[420px] rounded-3xl border border-white/10 bg-dark-charcoal p-7 text-center text-white shadow-2xl backdrop:bg-black/70">
       <h2 className="text-2xl font-bold">{copy('要先休息吗？', 'Take a break?')}</h2>
       <p className="my-5 text-gray-300">
-        {summary || unsaved
+        {copying
+          ? copy('照着拼对这个词，就能继续。现在退出会保留练习记录，但这轮不交卷、不计分。', 'Copy the word to continue. Leaving keeps your practice history but ends this test without a score.')
+          : summary || unsaved
           ? copy('这次还没存好。现在离开，未保存的记录会丢失。', 'Unsaved progress will be lost if you leave now.')
           : copy(`已完成的 ${results.length} 个词会保留。这轮还没交卷，不计分，也不计入排行榜。`, `Your ${results.length} completed words are saved. Unfinished tests earn no points and do not count towards the board.`)}
       </p>
       <div className="flex justify-center gap-3">
         <button type="button" className="rounded-full bg-electric-blue px-6 py-3 font-bold text-black" onClick={() => dialogRef.current?.close()}>
-          {summary || unsaved ? copy('返回重试', 'Go back') : copy('接着练', 'Keep going')}
+          {copying ? copy('接着拼', 'Keep spelling') : summary || unsaved ? copy('返回重试', 'Go back') : copy('接着练', 'Keep going')}
         </button>
         <button type="button" className="rounded-full border border-white/20 px-6 py-3" onClick={onExit}>
           {copy('回首页', 'Go home')}
@@ -710,8 +724,10 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   const wrong = !!previous && previous === normalizeSpelling(inputValue);
   const nextLabel = currentIndex === queue.length - 1 ? copy('看结果', 'See results') : copy('下一词', 'Next word');
 
-  const resolveAnswer = (correct: boolean, submitted: boolean) => {
+  const resolveAnswer = (outcome: 'correct' | 'copy' | 'shown') => {
     if (answerLocked.current || audioFailed) return;
+    const correct = outcome === 'correct';
+    const submitted = outcome !== 'shown' || !!previous;
     answerLocked.current = true;
     stopAudio();
     setPlaybackError(null);
@@ -728,7 +744,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
       id: currentWord.id, word: meaningWord, correct, score: result.score, timeSpentMs,
       averageCharsPerMinute: calculateAverageCharsPerMinute(currentWord.text, timeSpentMs),
       hasUsedHint, usedDefinition, hadMistake: result.hadMistake, wasRevealed: !correct,
-      submitted, wasDue: getReviewSchedule(currentWord, startedAt.current).isDue, progressMessage,
+      requiresCopy: outcome === 'copy', submitted, wasDue: getReviewSchedule(currentWord, startedAt.current).isDue, progressMessage,
     };
     saveAnswer({ item, attempt: {
       eventId: `${roundIdRef.current}:${currentIndex}:${item.id}`, occurredAt, result, submitted, usedDefinition,
@@ -744,7 +760,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     focusInput();
     if (audioFailed) { void playQuestion(currentWord); return; }
     setPlaybackError(null);
-    const outcome = assessClassicInput(currentWord, inputValue, { previous, hasContext, freeTry, misses, hasUsedHint });
+    const outcome = assessClassicInput(currentWord, inputValue, { previous, hasContext, freeTry, misses });
     if (outcome === 'empty') return setNotice(copy('先拼一个字母，也可以点重听。', 'Type a letter or listen again.'));
     if (outcome === 'ime') return setNotice(copy('切到英文输入，再试一次。', 'Switch to English input and try again.'));
     if (outcome === 'unchanged') {
@@ -753,8 +769,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
       selectCorrection(change);
       return setNotice(copy('改一改再试，或者听一遍。', 'Change your spelling or listen again.'));
     }
-    if (outcome === 'correct') return resolveAnswer(true, true);
-    if (outcome === 'reveal') return resolveAnswer(false, true);
+    if (outcome === 'correct' || outcome === 'copy') return resolveAnswer(outcome);
 
     const change = spellingFeedback(currentWord.text, inputValue, isZh);
     setCorrection(change);
@@ -767,7 +782,42 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     playCompanionSound('peek', companionDay);
   };
 
+  const checkCopy = () => {
+    if (!copying || composing.current || confirmExit) return;
+    focusInput();
+    setPlaybackError(null);
+    const outcome = checkClassicCopy(currentWord, inputValue);
+    if (outcome === 'empty') return setNotice(copy('看着上面的单词，从第一个字母开始拼。', 'Start with the first letter of the word above.'));
+    if (outcome === 'ime') return setNotice(copy('切到英文输入，再试一次。', 'Switch to English input and try again.'));
+    if (outcome === 'retry') {
+      const change = spellingFeedback(currentWord.text, inputValue, isZh);
+      setCorrection(change);
+      selectCorrection(change);
+      setNotice(change.position == null
+        ? copy('对照上面的单词，一个字母一个字母地看。', 'Check each letter against the word above.')
+        : change.clue);
+      return;
+    }
+    setCopyDone(true);
+    setNotice('');
+    setCorrection(undefined);
+    playCompanionSound('happy', companionDay);
+    if (summary) void saveRound(summary);
+  };
+
+  const preventCopyShortcut = (event: React.SyntheticEvent) => {
+    event.preventDefault();
+    focusInput();
+    setNotice(copy('自己敲一遍，更容易记住哦。', 'Type the word yourself to help remember it.'));
+  };
+
   const handleTypingChange = (value: string) => {
+    if (copying) {
+      setInputValue(value);
+      setCorrection(undefined);
+      setNotice('');
+      return;
+    }
     if (answerLocked.current) return;
     const now = Date.now();
     if (!wordStartedAt.current && !audioFailed) wordStartedAt.current = now;
@@ -781,6 +831,8 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     if (unsaved) return copy('这次还没存好。先别关页面，点一下重试。', 'Keep this page open and try saving again.');
     if (audioFailed) return copy('没播出来，点一下重试录音。', 'Audio failed. Try playing it again.');
     if (playbackError === 'replay') return copy('重听没播出来，可以再点一次。', 'Replay failed. You can listen again.');
+    if (copying) return notice || copy('看着上面的单词拼一遍，按 Enter 检查。', 'Copy the word above, then press Enter to check.');
+    if (copyDone) return copy('写对啦！再读一遍吧。', 'You spelled it! Say it once more.');
     if (isRevealed) return copy('一起读一遍。结束后，可以遮住再拼。', 'Read along. You can try it again after the test.');
     if (resolved) {
       if (hasUsedHint || usedDefinition) return copy('跟着提示，拼对了！', 'You got it with a hint!');
@@ -803,8 +855,10 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     return previous ? copy('改好后，按 Enter 再试。', 'Press Enter when you’re ready.') : copy('听一听，拼一拼。', 'Listen and spell the word.');
   };
   // Success is rendered using the canonical spelling, without the learner's leading spaces.
-  const position = resolved && previous ? spellingFeedback(currentWord.text, previous, isZh).position : correction?.position;
-  const mark = position == null || isRevealed || (resolved && correction?.kind === 'extra') || (!resolved && !wrong) ? undefined
+  const position = resolved?.correct && previous ? spellingFeedback(currentWord.text, previous, isZh).position : correction?.position;
+  const mark = copying && correction?.position != null
+    ? { position: correction.position, length: correction.length ?? 0, tone: 'retry' as const }
+    : position == null || isRevealed || (resolved && correction?.kind === 'extra') || (!resolved && !wrong) ? undefined
     : resolved ? {
       position: Math.min(position, Math.max(0, currentWord.text.length - 1)),
       length: correction.kind === 'swap' ? 2 : 1, tone: 'success' as const,
@@ -915,7 +969,15 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                     <div className="absolute inset-0 bg-gradient-to-t from-black via-transparent to-transparent opacity-80" />
 
 
-                    {showMeaning && (
+                    {copying ? (
+                      <div className="classic-copy-prompt">
+                        <div className="classic-copy-model font-serif" id="classic-copy-model" dir="auto"
+                          style={{ fontSize: `clamp(24px, min(8.5vh, ${710 / Math.max(1, currentWord.text.length)}px), 80px)` }}>
+                          {currentWord.text}
+                        </div>
+                        {meaning && <p>{meaning}</p>}
+                      </div>
+                    ) : showMeaning && (
                       <div className={`absolute inset-x-0 px-20 text-center ${currentWord.image_url ? 'bottom-6' : 'top-1/2 -translate-y-1/2'}`}>
                         {resolved && meaningWord.phonetic && <span className="mb-2 inline-block rounded-lg bg-black/50 px-3 py-1 font-mono text-sm text-gray-200">{meaningWord.phonetic}</span>}
                         <p className={`mx-auto w-fit max-w-lg max-h-[16vh] overflow-y-auto rounded-xl px-4 py-2 text-white ${currentWord.image_url ? 'bg-black/60 text-xl backdrop-blur-md' : 'text-3xl'}`}>
@@ -927,7 +989,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                       data-ui-sound="off"
                       onClick={() => {
                         void playQuestion(currentWord);
-                        if (resolved || unsaved) { setManualContinue(true); nextButton.current?.focus(); }
+                        if (wordComplete || unsaved) { setManualContinue(true); nextButton.current?.focus(); }
                         else focusInput();
                       }}
                       className={`absolute top-6 right-6 p-4 bg-blue-500 text-black rounded-2xl hover:bg-blue-400 transition-all shadow-xl flex items-center gap-2 group/play ${isPlayingAudio ? 'animate-pulse scale-95' : ''}`}
@@ -941,38 +1003,42 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
 
                 {(resolved || previous || hasUsedHint || showChineseHint) && (
                   <DailyCompanion className="test-question-companion" day={companionDay} size={136}
-                    pose={resolved?.correct ? 'celebrate' : isRevealed || hasUsedHint ? 'read' : 'wait'}
-                    gesture={resolved?.correct ? 'nod' : undefined}
-                    cue={`${currentWord.id}-${misses}-${hintLevel}-${!!resolved}`} />
+                    pose={resolved?.correct || copyDone ? 'celebrate' : isRevealed || hasUsedHint ? 'read' : 'wait'}
+                    gesture={resolved?.correct || copyDone ? 'nod' : undefined}
+                    cue={`${currentWord.id}-${misses}-${hintLevel}-${!!resolved}-${copyDone}`} />
                 )}
             </div>
 
-            <div className="w-full max-w-4xl flex flex-col items-center">
+            <div className="w-full max-w-4xl flex flex-col items-center"
+              onPasteCapture={copying ? preventCopyShortcut : undefined}
+              onDropCapture={copying ? preventCopyShortcut : undefined}>
               <div className="flex items-center gap-2 text-sm font-medium text-gray-300">
-                <span className={`size-1.5 rounded-full ${resolved?.correct ? 'bg-electric-green' : 'bg-electric-blue'}`} />
-                {isRevealed ? copy('看过答案', 'Answer shown')
+                <span className={`size-1.5 rounded-full ${resolved?.correct || copyDone ? 'bg-electric-green' : 'bg-electric-blue'}`} />
+                {copying ? copy('照着拼一遍', 'Copy the word')
+                  : copyDone ? copy('已照着拼对', 'Copied correctly')
+                  : isRevealed ? copy('看过答案', 'Answer shown')
                   : resolved ? hasUsedHint || usedDefinition ? copy('看提示拼对', 'With help')
                   : resolved.hadMistake ? copy('改后拼对', 'Self-corrected') : copy('一次拼对', 'First try')
-                  : hasUsedHint ? (misses >= MAX_ATTEMPTS
-                    ? copy('可以接着改，也可以看答案', 'Keep trying or show the answer')
-                    : copy('跟着线索试一试', 'Try using the clue'))
                   : copy(`还能试 ${MAX_ATTEMPTS - misses} 次`, `${MAX_ATTEMPTS - misses} tries left`)}
               </div>
               <LargeWordInput
-                inputRef={field} value={resolved ? currentWord.text : inputValue}
-                onChange={handleTypingChange} onEnter={checkAnswer}
+                key={copying ? 'copy' : 'answer'}
+                inputRef={field} value={wordComplete ? currentWord.text : inputValue}
+                onChange={handleTypingChange} onEnter={copying ? checkCopy : checkAnswer}
                 onCompositionStart={() => { composing.current = true; }}
                 onCompositionEnd={() => { composing.current = false; }}
-                ariaLabel={copy('输入单词', 'Type the word')} ariaDescribedBy="classic-feedback"
+                ariaLabel={copying ? copy('照着拼一遍', 'Copy the word') : copy('输入单词', 'Type the word')}
+                ariaDescribedBy={copying ? 'classic-copy-model classic-feedback' : 'classic-feedback'}
+                ariaInvalid={copying && !!correction}
                 fitLongWords fillWidth maxWidth="100%" manageFocus={false}
-                disabled={!!resolved || !!unsaved}
-                status={resolved?.correct && !mark ? 'correct' : 'idle'}
+                disabled={wordComplete || !!unsaved}
+                status={copyDone || (resolved?.correct && !mark) ? 'correct' : 'idle'}
                 spellingMark={mark} showWordBlocks={hasUsedHint && !resolved}
                 neutralBlocks targetWord={currentWord.text}
               />
               <p id="classic-feedback" role="status" aria-live="polite" aria-atomic="true"
                 className={`mt-2 text-center text-lg font-medium leading-7 ${unsaved || playbackError ? 'text-amber-200'
-                  : resolved?.correct ? 'text-electric-green' : isRevealed ? 'text-blue-300'
+                  : resolved?.correct || copyDone ? 'text-electric-green' : copying && notice ? 'text-amber-200' : isRevealed ? 'text-blue-300'
                   : wrong || notice ? 'text-amber-200' : 'text-gray-300'}`}>
                 {feedbackText()}
               </p>
@@ -981,7 +1047,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                   <button className="classic-primary" ref={nextButton} onClick={() => saveAnswer(unsaved)}>
                     {copy('重试保存', 'Retry saving')}
                   </button>
-                ) : resolved ? (
+                ) : wordComplete ? (
                   <>
                     <button className="classic-primary" ref={nextButton} onClick={advance}>
                       {nextLabel}<span className="material-symbols-outlined" aria-hidden="true">arrow_forward</span>
@@ -1004,7 +1070,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                       <span className="material-symbols-outlined" aria-hidden="true">volume_up</span>
                       {copy('重听', 'Replay')}
                     </button>
-                    {!hasContext && hintLevel < 2 && meaning && (
+                    {!copying && !hasContext && hintLevel < 2 && meaning && (
                       <button type="button" className="classic-action" aria-pressed={showChineseHint} onClick={() => {
                         setUsedDefinition(true);
                         setShowChineseHint(!showChineseHint);
@@ -1015,26 +1081,28 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                       </button>
                     )}
                     <button type="button" className="classic-primary" data-ui-sound="off"
-                      onClick={checkAnswer}>
-                      {audioFailed ? copy('重试录音', 'Retry audio') : copy('检查答案', 'Check answer')}
+                      onClick={copying ? checkCopy : checkAnswer}>
+                      {copying ? copy('检查拼写', 'Check spelling') : audioFailed ? copy('重试录音', 'Retry audio') : copy('检查答案', 'Check answer')}
                       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                         <path d="M20 5v10H4m6-6-6 6 6 6" />
                       </svg>
                     </button>
-                    <button type="button" className="classic-action" disabled={hintLevel >= 2 || audioFailed}
-                      onClick={() => {
-                        setHintLevel(hintLevel + 1);
-                        setNotice('');
-                        selectCorrection(wrong ? correction : undefined);
-                      }}>
-                      <span className="material-symbols-outlined" aria-hidden="true">lightbulb</span>
-                      {hintLevel === 0 ? copy('看线索', 'Get a clue') : hintLevel === 1 ? copy('再给一个线索', 'Another clue') : copy('线索已打开', 'Clues shown')}
-                    </button>
-                    <button type="button" className="classic-action" disabled={audioFailed} data-ui-sound="off"
-                      onClick={() => resolveAnswer(false, !!previous)} aria-describedby="classic-reveal-note">
-                      <span><svg aria-hidden="true" width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg></span>
-                      {copy('看答案', 'Show answer')}
-                    </button>
+                    {!copying && <>
+                      <button type="button" className="classic-action" disabled={hintLevel >= 2 || audioFailed}
+                        onClick={() => {
+                          setHintLevel(hintLevel + 1);
+                          setNotice('');
+                          selectCorrection(wrong ? correction : undefined);
+                        }}>
+                        <span className="material-symbols-outlined" aria-hidden="true">lightbulb</span>
+                        {hintLevel === 0 ? copy('看线索', 'Get a clue') : hintLevel === 1 ? copy('再给一个线索', 'Another clue') : copy('线索已打开', 'Clues shown')}
+                      </button>
+                      <button type="button" className="classic-action" disabled={audioFailed} data-ui-sound="off"
+                        onClick={() => resolveAnswer('shown')} aria-describedby="classic-reveal-note">
+                        <span><svg aria-hidden="true" width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg></span>
+                        {copy('看答案', 'Show answer')}
+                      </button>
+                    </>}
                   </>
                 )}
               </div>

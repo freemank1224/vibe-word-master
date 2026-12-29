@@ -78,7 +78,7 @@ export function buildClassicSummary(
  * when no meaning was available to disambiguate the recording. */
 export function assessClassicInput(
   word: WordEntry, input: string,
-  state: { previous?: string; hasContext: boolean; freeTry: boolean; misses: number; hasUsedHint: boolean },
+  state: { previous?: string; hasContext: boolean; freeTry: boolean; misses: number },
 ) {
   const answer = normalizeSpelling(input);
   const english = /^en(?:-|$)/i.test(word.language || 'en');
@@ -87,7 +87,7 @@ export function assessClassicInput(
   if (answer === state.previous) return 'unchanged';
   if (answer === normalizeSpelling(word.text)) return 'correct';
   if (english && !state.hasContext && !state.freeTry && isHomophonePair(word.text, answer)) return 'ambiguous';
-  // Preserve the existing assisted scoring path, including the 3+ hint errors tier.
-  if (!state.hasUsedHint && state.misses + 1 >= WORD_LEARNING_CONFIG.ui.maxStandardAttempts) return 'reveal';
+  // A clue helps with spelling but does not reset or remove the attempt limit.
+  if (state.misses + 1 >= WORD_LEARNING_CONFIG.ui.maxStandardAttempts) return 'copy';
   return 'retry';
 }

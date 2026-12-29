@@ -28,24 +28,40 @@ function save(result: LearningResult) {
   return { updated, event: events[id].event };
 }
 
-test('only a new, valid, wrong submission can consume the last standard attempt', () => {
-  const state = { previous: 'frend', misses: 2, hasContext: false, freeTry: false, hasUsedHint: false };
+test('only a new, valid, wrong submission can require copying on the last attempt', () => {
+  const state = { previous: 'frend', misses: 2, hasContext: false, freeTry: false };
   const check = (input: string) => assessClassicInput(word('friend'), input, state);
   assert.equal(check('　'), 'empty');
   assert.equal(check('fri朋友'), 'ime');
   assert.equal(check(' ＦＲＥＮＤ '), 'unchanged');
   assert.equal(check(' ＦＲＩＥＮＤ '), 'correct');
-  assert.equal(check('frind'), 'reveal');
-  assert.equal(assessClassicInput(word('friend'), 'frind', { ...state, hasUsedHint: true }), 'retry');
-  assert.equal(assessClassicInput(word('friend'), 'friend', { ...state, hasUsedHint: true, misses: 5 }), 'correct');
+  assert.equal(check('frind'), 'copy');
+  assert.equal(assessClassicInput(word('friend'), 'frind', { ...state, misses: 1 }), 'retry');
+});
+
+test('three misses lead to one formal failure even after spelling clues', () => {
+  const target = word('puff');
+  const answers = ['pof', 'puf', 'pufff'];
+  const outcomes = answers.map((answer, misses) => assessClassicInput(target, answer, {
+    previous: answers[misses - 1], hasContext: true, freeTry: false, misses,
+  }));
+  assert.deepEqual(outcomes, ['retry', 'retry', 'copy']);
+  const original = classicLearningResult('puff', false, true, 3, 2, 4500);
+  const { updated } = save({ ...original, submitted: true });
+  assert.equal(updated.review_state?.lastOutcome, 'incorrect');
+  assert.equal(updated.review_state?.lapses, 1);
+  assert.equal(updated.score, 0);
+  assert.equal(updated.best_time_ms, null);
 });
 
 test('a homophone is free once if the question had no disambiguating meaning', () => {
-  const state = { misses: 0, hasContext: false, freeTry: false, hasUsedHint: false };
+  const state = { misses: 0, hasContext: false, freeTry: false };
   assert.equal(assessClassicInput(word('sun'), 'son', state), 'ambiguous');
   assert.equal(assessClassicInput(word('sun'), 'son', { ...state, hasContext: true }), 'retry');
   assert.equal(assessClassicInput(word('sun'), 'son', { ...state, freeTry: true }), 'retry');
   assert.equal(assessClassicInput({ ...word('sun'), language: 'fr' }, 'son', state), 'retry');
+  assert.equal(assessClassicInput(word('sun'), 'son', { ...state, misses: 2 }), 'ambiguous');
+  assert.equal(assessClassicInput(word('sun'), 'son', { ...state, misses: 2, freeTry: true }), 'copy');
 });
 
 test('suspending the laptop cannot make a saved attempt permanently invalid', () => {

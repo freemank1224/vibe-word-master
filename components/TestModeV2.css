@@ -6,6 +6,34 @@
   filter: drop-shadow(0 4px 5px rgb(0 0 0 / 40%));
 }
 
+.classic-copy-prompt {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  padding: 12px 90px;
+  text-align: center;
+  background: rgb(10 10 10 / 88%);
+}
+.classic-copy-model {
+  flex: 0 1 auto;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  letter-spacing: .04em;
+  color: #fff;
+}
+.classic-copy-prompt p {
+  flex: none;
+  max-height: 2.8em;
+  overflow: auto;
+  line-height: 1.4;
+  font-size: 18px;
+  color: #c4c9d5;
+}
+
 @media (min-width: 900px) {
   .test-question-companion {
     transform: translate(-58%, -18%);
@@ -16,14 +44,14 @@
     margin-bottom: 12px;
   }
 
-  .test-answer-stage [data-input-variant='default'] {
+  :is(.test-answer-stage, .ctr-practice) [data-input-variant='default'] {
     --answer-font-size: clamp(4.75rem, 11vh, 8rem);
     --answer-line-height: 1.4;
     /* Room for the full line, field padding and the hint markers below it. */
     height: calc(var(--answer-font-size) * var(--answer-line-height) + 3.5rem);
   }
 
-  .test-answer-stage [data-input-variant='default'] input {
+  :is(.test-answer-stage, .ctr-practice) [data-input-variant='default'] input {
     font-size: var(--fitted-answer-size, var(--answer-font-size));
     line-height: var(--answer-line-height);
     padding-block: .875rem;

@@ -175,7 +175,7 @@ function PracticeCard({ word, number, total, onCorrect, onNext, onFinish, onRepl
       : (isZh ? '遮住答案，你也拼出来了！' : 'You spelled it with the answer hidden!'),
     shown: isZh ? '先放一放，下次再听听这个词。' : 'Take a break. You can try this word another time.',
   };
-  const hint = status ? message[status] : firstMiss ? feedback?.message
+  const hint = status ? message[status] : firstMiss ? (isZh ? '改好后，按 Enter 检查。' : 'Press Enter to check your changes.')
     : (isZh ? '听一遍，把这个词拼出来。' : 'Listen and spell the word.');
   return (
     <section className="ctr-practice ctr-sheet" aria-labelledby="ctr-practice-title"
@@ -192,15 +192,15 @@ function PracticeCard({ word, number, total, onCorrect, onNext, onFinish, onRepl
         <DailyCompanion size={112} pose={status === 'correct' ? 'celebrate' : done ? 'read' : 'think'} />
         <h2 id="ctr-practice-title" className="font-display-cn">{meaning || (isZh ? '听发音，拼单词' : 'Listen and spell')}</h2>
       </div>
-      {done
-        ? <p className="ctr-answer font-serif" data-correct={status === 'correct'}>{word.text}</p>
-        : <LargeWordInput value={value} inputRef={input} fitLongWords fillWidth maxWidth="100%" manageFocus={false}
-            onChange={text => { setValue(text); setStatus(undefined); }} onEnter={check}
-            onCompositionStart={() => { composing.current = true; }}
-            onCompositionEnd={() => { composing.current = false; }}
-            ariaLabel={isZh ? '凭记忆输入单词' : 'Spell from memory'} ariaDescribedBy="ctr-practice-title ctr-feedback"
-            ariaInvalid={status === 'retry' || status === 'unchanged'}
-            spellingMark={mark} placeholder={isZh ? '凭记忆输入单词' : 'Spell from memory'} />}
+      <LargeWordInput value={done ? word.text : value} inputRef={input} fitLongWords fillWidth maxWidth="100%" manageFocus={false}
+        disabled={done} status={status === 'correct' ? 'correct' : 'idle'}
+        onChange={text => { setValue(text); setStatus(undefined); }} onEnter={check}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={() => { composing.current = false; }}
+        ariaLabel={done ? (isZh ? '正确拼写' : 'Correct spelling') : (isZh ? '凭记忆输入单词' : 'Spell from memory')}
+        ariaDescribedBy="ctr-practice-title ctr-feedback"
+        ariaInvalid={status === 'retry' || status === 'unchanged'}
+        spellingMark={mark} placeholder={isZh ? '凭记忆输入单词' : 'Spell from memory'} />
       <div id="ctr-feedback" role="status" className="ctr-feedback" data-correct={status === 'correct'}>
         <p>{hint} {!done && firstMiss && <span>{isZh ? '还能试 1 次' : '1 try left'}</span>}</p>
         {failed && <p>{isZh ? '没播出来，点重听再试。' : 'Audio unavailable. Try listening again.'}</p>}
@@ -214,7 +214,7 @@ function PracticeCard({ word, number, total, onCorrect, onNext, onFinish, onRepl
               {isZh ? '检查答案' : 'Check answer'}
             </button>}
         <button type="button" data-ui-sound="off" onMouseDown={e => e.preventDefault()}
-          onClick={() => { input.current?.focus(); void replay(); }}>
+          onClick={() => { (done ? next.current : input.current)?.focus(); void replay(); }}>
           <span className="material-symbols-outlined" aria-hidden="true">volume_up</span>{isZh ? '重听' : 'Listen again'}
         </button>
         {!done && <button type="button" onClick={onNext}>{isZh ? '先放一放' : 'Skip for now'}</button>}
@@ -238,7 +238,7 @@ function headline(stats: ReturnType<typeof summarizeClassic>, total: number, rep
   return isZh ? '这一组练完啦！' : 'You finished this set!';
 }
 
-// All extra practice stays on this results screen. No score, reward or review writes.
+// Optional recall stays on this results screen. No score, reward or review writes.
 export function ClassicTestResults({ items, todayCount, summary, saveState, onRetry, onExit, onReplay, onStopAudio }: Props) {
   const { isZh } = useLanguage();
   const stats = summarizeClassic(items);
@@ -247,9 +247,12 @@ export function ClassicTestResults({ items, todayCount, summary, saveState, onRe
   const [repaired, setRepaired] = useState<WordEntry[]>([]);
   const current = index === null ? undefined : practice[index];
   const action = useRef<HTMLButtonElement>(null);
+  const screen = useRef<HTMLDivElement>(null);
+  const copied = items.filter(item => item.requiresCopy).length;
   const failed = saveState === 'error';
   const canPractice = !!practice.length && index === null && saveState === 'saved';
   useLayoutEffect(() => {
+    if (screen.current) screen.current.scrollTop = 0;
     if (!current && saveState !== 'saving') action.current?.focus({ preventScroll: true });
   }, [current, saveState]);
 
@@ -257,6 +260,9 @@ export function ClassicTestResults({ items, todayCount, summary, saveState, onRe
   if (repaired.length) {
     message = isZh ? `刚刚改对 ${repaired.length} 个。原测答对 ${correct}/${items.length}。`
       : `You got ${repaired.length} in practice. Your original score was ${correct}/${items.length}.`;
+  } else if (copied) {
+    message = isZh ? `你照着拼对了 ${copied} 个词。原测答对 ${correct}/${items.length}。`
+      : `You copied ${copied} ${copied === 1 ? 'word' : 'words'} correctly. Original test: ${correct}/${items.length}.`;
   } else if (stats.progress) {
     message = stats.progress;
   } else if (canPractice && (!correct || counts.guided === items.length)) {
@@ -268,7 +274,7 @@ export function ClassicTestResults({ items, todayCount, summary, saveState, onRe
   }
 
   return (
-    <div className="ctr-screen font-body" onKeyDownCapture={event => {
+    <div className="ctr-screen font-body" ref={screen} onKeyDownCapture={event => {
       if (event.key === 'Enter' && event.repeat) { event.preventDefault(); event.stopPropagation(); }
     }} onClickCapture={event => {
       if (event.detail > 1 && (event.target as Element).closest('button')) { event.preventDefault(); event.stopPropagation(); }
