@@ -5,7 +5,7 @@ import { WORD_LEARNING_CONFIG } from '../config/wordLearningConfig';
 import { useLanguage } from '../contexts/LanguageContext';
 import { getShanghaiDateString } from '../utils/timezone';
 import { getLearningRevision, subscribeLearningPoints } from '../services/globalLeaderboard';
-import { dailyScoreBreakdown, formatPoints } from '../utils/dailyPoints';
+import { dailyScoreBreakdown, dictationRankRule, formatPoints } from '../utils/dailyPoints';
 import { useAutoFlipCard } from '../hooks/useAutoFlipCard';
 import { HoverTranslationText } from './HoverTranslationText';
 import GlobalChampionBanner from './GlobalChampionBanner';
@@ -196,9 +196,9 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
       );
     }
 
-    const rules = isZh
+    const rules = dictationRankRule(isZh) + ' ' + (isZh
       ? `手动添加新词每词 ${points.perManualWord} 分，每天最多 ${points.dailyWordLimit * points.perManualWord} 分。词库导入不计分。测试按题量、正确率和难度计分。`
-      : `Add words manually for ${points.perManualWord} points each, up to ${points.dailyWordLimit * points.perManualWord} per day. Imports earn no points. Test points reflect question count, accuracy and difficulty.`;
+      : `Add words manually for ${points.perManualWord} points each, up to ${points.dailyWordLimit * points.perManualWord} per day. Imports earn no points. Test points reflect question count, accuracy and difficulty.`);
     if (!entries.length) {
       return (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
@@ -207,7 +207,7 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
           </span>
           <h4 className="font-headline text-2xl text-white">
             {error ? (isZh ? '积分榜加载失败' : 'Could not load scores')
-              : day === today ? (isZh ? '添词或测试得分即可上榜' : 'Earn points to get on the board')
+              : day === today ? (isZh ? '今天谁会第一个上榜？' : 'Who will be first today?')
               : (isZh ? '当天暂无排名' : 'No scores for this day')}
           </h4>
           {!error && day === today && <p className="max-w-xs text-sm leading-relaxed text-text-light">{rules}</p>}
@@ -287,7 +287,7 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
           </div>
         ) : day === today && (
           <p className="mt-3 pt-3 border-t border-mid-charcoal text-xs text-text-light leading-5" title={rules}>
-            {isZh ? '手动添词或测试得分即可上榜，词库导入不计分。' : 'Earn points by adding words manually or taking tests. Imports do not count.'}
+            {dictationRankRule(isZh)} {isZh ? '手动添词单独计分，词库导入不计分。' : 'Manual additions count separately. Imports do not count.'}
           </p>
         )}
       </>

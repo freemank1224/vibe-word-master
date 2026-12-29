@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { useLanguage, type Language } from '../contexts/LanguageContext';
 import type { savedTourBatch } from '../utils/homeWelcome';
 import { DailyCompanion, type CompanionPose } from './DailyCompanion';
+import { dictationRankRule } from '../utils/dailyPoints';
 import './HomeTour.css';
 
 export type TourAction = 'add' | 'test' | 'game' | 'exit';
@@ -27,7 +28,7 @@ type Section = typeof sections[number][0];
 
 const records = [
   ['calendar', '日历', 'Calendar', '哪天练得最棒？回到首页，把鼠标停在有颜色的日期上，看看那天练了几个词、答对多少。', 'Which day was your best? Back on the dashboard, hover over a colored date to see how many words you tried and got right.'],
-  ['ranking', '积分榜', 'Daily points', '手动添加新词或测试得分就能上榜。词库导入不计分。每 5 秒自动翻面，点榜名也能切换。', 'Earn points by adding words manually or taking tests. Imports give no points. The card flips every 5 seconds or when you click its title.'],
+  ['ranking', '积分榜', 'Daily points', dictationRankRule(true) + '手动添词单独计分，词库导入不计分。每 5 秒自动翻面，点榜名也能切换。', dictationRankRule(false) + ' Manual additions count separately. Imports give no points. Click the title to flip the card.'],
   ['puzzle', '游戏榜', 'Game scores', '看看字谜高手们的成绩。切换日期，还能对比单日榜和历史总榜。', 'Meet the puzzle champions. Pick a date or check the all-time standings.'],
   ['achievements', '成就', 'Badges', '下一枚徽章还差几步？到成就里看看解锁进度。', 'How close are you to your next badge? Check your progress in Achievements.'],
 ] as const;
@@ -208,7 +209,7 @@ export function HomeTour({ monster, preview, batch, hasWords, selectedCount, fin
               <strong>{t('用自己的词做听写', 'Test yourself on those words')}</strong>
               <p>{selectedCount
                 ? t('点「测试已选」只练勾选的批次。听发音，拼出英文，按 Enter 提交。', 'Choose Test Selected for the sets you checked. Listen, spell and press Enter.')
-                : t('保存后点「测试刚添加的词」，听发音、拼英文。下次也能点「快速测试」自选范围。', 'Test your new set right after saving. Next time, use Quick Test to choose which words to spell by ear.')}</p>
+                : t('点「快速测试」，拖动「测验范围」选这轮要练的词数。听发音，拼出英文，按 Enter 提交。', 'Open Quick Test and choose how many words to practise this round. Listen, spell and press Enter.')}</p>
             </li>
           </ol>
         ) : section === 'game' ? (

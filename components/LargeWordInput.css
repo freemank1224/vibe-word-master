@@ -15,3 +15,39 @@
 .lwi-embedded .lwi-position[data-state=current]{background:#00f0ff55;box-shadow:0 0 0 1px #00f0ff70}
 .lwi-embedded .lwi-position[data-current=true]{outline:1px solid #00e6f6;outline-offset:3px}
 @media(prefers-reduced-motion:reduce){.lwi-embedded .lwi-input,.lwi-embedded .lwi-position{transition:none}}
+
+/* Mirror the centred field so a zero-width omission can be marked without
+   inserting anything in the editable value or moving the native caret. */
+.lwi-mark {
+  position: absolute;
+  inset: 0 0 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fitted-answer-size, var(--answer-font-size, 8rem));
+  line-height: var(--answer-line-height, 1);
+  white-space: pre;
+  overflow: hidden;
+  color: transparent;
+  pointer-events: none;
+  user-select: none;
+}
+.lwi-mark > span { flex: none; }
+.lwi-mark .retry, .lwi-mark .success {
+  position: relative;
+  border-bottom: .055em solid #fbbf24;
+}
+.lwi-mark .success {
+  color: #2ee67c;
+  border-color: #2ee67c;
+  text-shadow: 0 0 15px rgb(46 230 124 / 40%);
+}
+.lwi-mark [data-gap]::after {
+  content: '';
+  position: absolute;
+  bottom: -.055em;
+  left: -.12em;
+  width: .24em;
+  border-bottom: .055em solid #fbbf24;
+  border-radius: 1em;
+}

@@ -12,12 +12,16 @@ interface LargeWordInputProps {
   hintOverlay?: string; // Partial word hint
   status?: 'idle' | 'correct' | 'wrong';
   showWordBlocks?: boolean;
+  neutralBlocks?: boolean;
+  spellingMark?: { position: number; length: number; tone: 'success' | 'retry' };
   targetWord?: string;
   theme?: 'default' | 'review';
   maxWidth?: string;
   fitToContent?: boolean;
   /** Keep the typing field and its corner in place as the learner enters text. */
   fillWidth?: boolean;
+  /** Scale long answers and their correction mark together in a fixed-width field. */
+  fitLongWords?: boolean;
   fieldCorner?: React.ReactNode;
   showProcessingOverlay?: boolean;
   processingLabel?: string;
@@ -46,11 +50,14 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
   hintOverlay,
   status = 'idle',
   showWordBlocks = false,
+  neutralBlocks = false,
+  spellingMark,
   targetWord = '',
   theme = 'default',
   maxWidth = 'calc(100vw - 6rem)',
   fitToContent = false,
   fillWidth = false,
+  fitLongWords = false,
   fieldCorner,
   showProcessingOverlay = false,
   processingLabel,
@@ -70,6 +77,7 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
   const { isZh } = useLanguage();
   const [inputWidth, setInputWidth] = useState('400px');
   const spanRef = useRef<HTMLSpanElement>(null);
+  const naturalText = useRef<HTMLSpanElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
   const [selectionPosition, setSelectionPosition] = useState<number | null>(null);
@@ -99,6 +107,29 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
       setInputWidth(`${Math.max(MIN_WIDTH, calculated)}px`);
     }
   }, [value, placeholder, embedded, fillWidth]);
+
+  React.useLayoutEffect(() => {
+    const field = inputRef.current;
+    const sample = naturalText.current;
+    const frame = field?.parentElement;
+    if (!fitLongWords || !field || !sample || !frame) return;
+    const fit = () => {
+      const style = getComputedStyle(field);
+      const width = field.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 10;
+      if (width > 0 && sample.offsetWidth > width) {
+        const size = parseFloat(getComputedStyle(sample).fontSize) * width / sample.offsetWidth;
+        frame.style.setProperty('--fitted-answer-size', Math.max(20, Math.floor(size)) + 'px');
+      } else frame.style.removeProperty('--fitted-answer-size');
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(field);
+    observer.observe(sample);
+    return () => {
+      observer.disconnect();
+      frame.style.removeProperty('--fitted-answer-size');
+    };
+  }, [fitLongWords]);
 
   // Robust focus management: Always keep the input focused
   const keepFocus = () => {
@@ -207,14 +238,14 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
               }), { once: true });
             }}
             onChange={(e) => {
-              if (embedded) setSelectionPosition(e.target.selectionStart);
+              if (embedded || neutralBlocks) setSelectionPosition(e.target.selectionStart);
               onChange(e.target.value);
             }}
-            onSelect={embedded ? (e) => setSelectionPosition(e.currentTarget.selectionStart) : undefined}
+            onSelect={embedded || neutralBlocks ? (e) => setSelectionPosition(e.currentTarget.selectionStart) : undefined}
             onCompositionStart={(e) => { composing.current = true; onCompositionStart?.(e); }}
             onCompositionEnd={(e) => { composing.current = false; onCompositionEnd?.(e); }}
             onKeyDown={(e) => {
-              if (disabled || composing.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+              if (disabled || e.defaultPrevented || composing.current || e.nativeEvent.isComposing || e.keyCode === 229) {
                 return;
               }
               if (e.key === 'Enter') {
@@ -241,6 +272,20 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
             autoComplete={embedded ? 'off' : undefined}
             autoCapitalize={embedded ? 'none' : undefined}
           />
+
+          {fitLongWords && (
+            <div className="lwi-mark invisible font-serif tracking-[0.04em]" aria-hidden="true">
+              <span ref={naturalText} style={{ fontSize: 'var(--answer-font-size)', letterSpacing: '0.04em' }}>{value}</span>
+            </div>
+          )}
+          {spellingMark && (
+            <div className="lwi-mark font-serif tracking-[0.04em]" aria-hidden="true">
+              <span>{value.slice(0, spellingMark.position)}<span
+                className={spellingMark.tone}
+                data-gap={spellingMark.length === 0 || undefined}
+              >{value.slice(spellingMark.position, spellingMark.position + spellingMark.length)}</span>{value.slice(spellingMark.position + spellingMark.length)}</span>
+            </div>
+          )}
 
           {showProcessingOverlay && (
             <div className="absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-charcoal/70 backdrop-blur-sm border border-mid-charcoal/40 px-4">
@@ -293,6 +338,11 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
             >
               {Array.from({ length: positionCount }, (_, i) => {
                 const isInputReady = enteredLetters.length > i;
+                if (neutralBlocks) return (
+                  <div key={i} data-position={i + 1} className={`h-1.5 md:h-2 flex-1 rounded-full ${
+                    i === currentPosition ? 'bg-electric-blue' : isInputReady ? 'bg-blue-400/50' : 'bg-white/10'
+                  }`} />
+                );
                 const isCorrect = isInputReady && enteredLetters[i]?.toLowerCase() === targetLetters[i]?.toLowerCase();
                 const positionState = isInputReady ? (isCorrect ? 'correct' : 'wrong') : i === currentPosition && embedded ? 'current' : 'empty';
                 return (

@@ -12,10 +12,7 @@ interface DailyLoginRewardModalProps {
 }
 
 /**
- * Full-screen celebration modal shown after the first claim of each
- * Beijing-day. Mirrors the AchievementUnlockModal visual language
- * (dark backdrop + centered electric-blue card) but swaps the accent
- * to amber to match the coin theme.
+ * The dashboard shows the receipt inline. Open these details on request.
  */
 export const DailyLoginRewardModal: React.FC<DailyLoginRewardModalProps> = ({ reward, onClose }) => {
   const { isZh } = useLanguage();
@@ -34,7 +31,7 @@ export const DailyLoginRewardModal: React.FC<DailyLoginRewardModalProps> = ({ re
 
         {/* Header */}
         <div className="mb-2 text-amber-400 font-headline uppercase tracking-widest text-sm">
-          {isZh ? '每日奖励' : 'Daily Reward'}
+          {isZh ? '登录奖励已到账' : 'Login reward received'}
         </div>
 
         {/* Big award */}
@@ -99,7 +96,7 @@ export const DailyLoginRewardModal: React.FC<DailyLoginRewardModalProps> = ({ re
           onClick={onClose}
           className="w-full bg-amber-400 text-dark-charcoal font-bold py-3 px-8 rounded-xl hover:bg-amber-300 transition-colors uppercase tracking-wider shadow-lg hover:shadow-amber-400/50"
         >
-          {isZh ? '领取' : 'Collect'}
+          {isZh ? '知道了' : 'Got it'}
         </button>
       </div>
     </RewardDialog>

@@ -11,7 +11,7 @@ import { startDialogueMemorySync, type DialogueMemorySyncStatus } from './featur
 import { fetchUserData, fetchUserLearningProgress, invalidateUserDataReads, fetchUserStats, saveSessionData, modifySession, updateWordStatus, updateWordStatusV2, deleteSessions, deleteWordsByIds, fetchUserAchievements, saveUserAchievement, DeleteProgress, recordPuzzleGameRound } from './services/dataService';
 import { createSessionIdentity, type SessionIdentity } from './services/sessionCreation';
 import { resolveStatsUpdate, compareVersions, mergeStats } from './utils/versionMerge';
-import { processPendingSyncs, getPendingSyncCount, enqueuePendingSync, hasUnattributedLegacySyncs } from './services/offlineSyncQueue';
+import { processPendingSyncs, getPendingSyncs, getPendingSyncCount, enqueuePendingSync, hasUnattributedLegacySyncs } from './services/offlineSyncQueue';
 import {
   loadLocalBackup,
   saveLocalBackup,
@@ -73,7 +73,8 @@ import { GuidedWordEntry, HomeTour, type TourAction, type TourPreview } from './
 import { initialTour, savedTourBatch, type TourState } from './utils/homeWelcome';
 import { useLocalMonsterDay } from './hooks/useLocalMonsterDay';
 import { DailyReviewReminder } from './components/DailyReviewReminder';
-import { createReviewReminderHistory, shouldShowDailyReviewReminder } from './utils/dailyReviewReminder';
+import { QuickTestProgress } from './components/QuickTestProgress';
+import { createDailyDictation, dictationForDay } from './services/dailyDictation';
 import { useT } from './hooks/useT';
 import { wordMeaningForLanguage } from './utils/wordMeaningLocale';
 import { normalizeChineseMeaning } from './utils/chineseMeaning';
@@ -400,6 +401,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
 
   // Edit Mode State
   const inputExit = useRef<(() => void) | null>(null);
+  const classicExit = useRef<(() => void) | null>(null);
   const [plannedFamily, setPlannedFamily] = useState<FamilyPlan | null>(null);
   useEffect(() => { if (mode !== 'INPUT') setPlannedFamily(null); }, [mode]);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
@@ -524,12 +526,10 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
   // ─── Coin currency state ─────────────────────────────────────
   // A negative balance represents the wallet RPC loading state.
   const [coinBalance, setCoinBalance] = useState(-1);
-  const [dailyLoginReward, setDailyLoginReward] = useState<DailyLoginReward | null>(null);
-  const [dailyRewardSettled, setDailyRewardSettled] = useState(false);
-  const [loginReviewDay, setLoginReviewDay] = useState(getShanghaiDateString);
+  const [loginReceipt, setLoginReceipt] = useState<{ day: string; reward: DailyLoginReward } | null>(null);
+  const [loginDetailsDay, setLoginDetailsDay] = useState<string | null>(null);
   const [reviewReminderOwner, setReviewReminderOwner] = useState<string | null>(null);
   const accountButtonRef = useRef<HTMLButtonElement>(null);
-  const reviewHistoryRef = useRef(createReviewReminderHistory(() => window.localStorage));
   const [pendingCoinReward, setPendingCoinReward] = useState<{ amount: number; source: 'quiz' | 'puzzle' | 'word_strike' | 'achievement_bonus'; navigateAfter?: boolean } | null>(null);
 
   // Monotonic sequence guarding setCoinBalance against stale fetches. Each
@@ -564,10 +564,23 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
   }, [mode, testConfig, visibleWords]);
   const [reviewClock, setReviewClock] = useState(Date.now);
   useEffect(() => {
-    const timer = window.setInterval(() => setReviewClock(Date.now()), 60000);
-    return () => window.clearInterval(timer);
+    // Align the review clock with the start of each minute, including Beijing midnight.
+    let timer: number;
+    const refresh = () => {
+      window.clearTimeout(timer);
+      const now = Date.now();
+      setReviewClock(now);
+      timer = window.setTimeout(refresh, 60000 - (now % 60000));
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, []);
-  const dueWords = useMemo(() => adaptiveWordSelector.rankCandidates(visibleWords, reviewClock).filter(item => item.schedule.isDue).map(item => item.word), [visibleWords, reviewClock]);
 
   useEffect(() => {
     const userId = session?.user?.id;
@@ -666,8 +679,8 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
         authIdentityRevisionRef.current++;
         balanceReqSeqRef.current++;
         clearAuthTimers();
-        setCoinBalance(-1); setPendingCoinReward(null); setDailyLoginReward(null);
-        setDailyRewardSettled(false); setReviewReminderOwner(null); setLoginReviewDay(getShanghaiDateString());
+        setCoinBalance(-1); setPendingCoinReward(null); setLoginReceipt(null);
+        setLoginDetailsDay(null); setReviewReminderOwner(null); setReviewClock(Date.now());
         setConflictModal(null); setConflictChoice(null); setSyncingSessionId(null); setPendingSyncCount(0);
         setPlannedFamily(null); setEditingSessionId(null); setTestConfig(null); setShowQuickTestModal(false); setShowGamePickerModal(false);
         setMemoryStatus('syncing');
@@ -729,6 +742,34 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
   // the session object too, but must not restart requests or interrupt a test.
   const dataUserId = session?.user?.id ?? null;
   const dataIdentityRevision = authIdentityRevisionRef.current;
+  const dictation = useMemo(() => createDailyDictation(dataUserId), [dataUserId]);
+  const reviewDay = getShanghaiDateString(reviewClock);
+  const log = React.useSyncExternalStore(dictation.subscribe, dictation.getSnapshot);
+  const today = useMemo(() => dictationForDay(log, reviewDay), [log, reviewDay]);
+  const dueWords = useMemo(() => mode === 'DASHBOARD' && dataUserId
+    ? adaptiveWordSelector.rankCandidates(visibleWords, reviewClock).filter(item => item.schedule.isDue).map(item => item.word)
+    : [], [mode, dataUserId, visibleWords, reviewClock]);
+
+  const refreshDictation = useCallback(async () => {
+    if (!dataUserId || authUserIdRef.current !== dataUserId) return;
+    try {
+      const { data, error } = await supabase.rpc('get_my_daily_dictation_v1');
+      if (!error && authUserIdRef.current === dataUserId && dataIdentityRevision === authIdentityRevisionRef.current) {
+        dictation.reconcile(data, getShanghaiDateString());
+      }
+    } catch { /* Offline results remain available from the local test events. */ }
+  }, [dataUserId, dataIdentityRevision, dictation]);
+
+  useEffect(() => {
+    if (!dataUserId) return;
+    void refreshDictation();
+    window.addEventListener('online', refreshDictation);
+    window.addEventListener('focus', refreshDictation);
+    return () => {
+      window.removeEventListener('online', refreshDictation);
+      window.removeEventListener('focus', refreshDictation);
+    };
+  }, [dataUserId, reviewDay, refreshDictation]);
 
   // Keep the banner and the drawer in sync. A save supersedes any pending read.
   useEffect(() => {
@@ -783,10 +824,9 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
         claimedDay = day;
         balanceReqSeqRef.current += 1;
         setCoinBalance(reward.new_balance);
-        if (reward.total_awarded > 0) setDailyLoginReward(reward);
+        if (reward.total_awarded > 0) setLoginReceipt({ day, reward });
       } finally {
         pending = false;
-        if (isCurrent()) setDailyRewardSettled(true);
       }
     };
 
@@ -898,6 +938,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
       if (authUserIdRef.current !== userId) return;
       setPendingSyncCount(result.pending);
       if (result.success > 0) {
+        void refreshDictation();
         const rows = await fetchUserStats(userId);
         if (authUserIdRef.current !== userId) return;
         setDailyStats(prev => resolveStatsUpdate(prev, rows.map(row => ({
@@ -915,13 +956,16 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
       console.error('[StatsSync]', error);
       showLocalizedNotification("Statistics sync is incomplete. Your local records are safe.", "统计同步暂未完成，本机记录已保留。", 'warning');
     }
-  }, [refreshCoinBalance]);
+  }, [refreshCoinBalance, refreshDictation]);
 
   useEffect(() => {
     const userId = session?.user?.id;
     if (!userId) { setPendingSyncCount(0); return; }
     try {
-      setPendingSyncCount(getPendingSyncCount(userId));
+      const pending = getPendingSyncs(userId);
+      setPendingSyncCount(pending.length);
+      const day = getShanghaiDateString();
+      for (const event of pending) if (event.date === day) dictation.complete(event);
       if (hasUnattributedLegacySyncs()) showLocalizedNotification("Older offline records have no account owner. They are retained on this device for now.", "检测到旧版离线记录缺少账号归属，已保留，暂不自动上传。", 'warning');
     } catch (error) {
       console.error('[StatsSync] Local queue could not be read:', error);
@@ -933,7 +977,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
     window.addEventListener('focus', sync);
     const timer = window.setInterval(sync, 60000);
     return () => { window.removeEventListener('online', sync); window.removeEventListener('focus', sync); window.clearInterval(timer); };
-  }, [session?.user?.id, flushStatsQueue]);
+  }, [session?.user?.id, flushStatsQueue, dictation]);
 
   const handleLogout = async () => {
     if (!clearDialogueSettings() && rememberDialogue) {
@@ -953,7 +997,8 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
     setUnlockedAchievements(new Set());
     setAchievementQueue([]);
     setCoinBalance(-1);
-    setDailyLoginReward(null);
+    setLoginReceipt(null);
+    setLoginDetailsDay(null);
     setPendingCoinReward(null);
   };
 
@@ -1099,6 +1144,10 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
     });
     completedStatsRef.current.add(roundKey);
     if (authUserIdRef.current !== userId) return;
+    if ('results' in summary) {
+      dictation.complete({ userId, id, date, testCount });
+      setReviewClock(Date.now());
+    }
     if (added) setDailyStats(prev => {
       const current = prev[date] || { date, total: 0, correct: 0, points: 0 };
       return { ...prev, [date]: { ...current, total: current.total + testCount,
@@ -1852,14 +1901,25 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
     setMode('TEST');
   };
 
-  const handleLearningWordUpdate = (id: string, updates: Partial<WordEntry>, attempt?: PlanetReviewAttempt & { result: LearningResult }) => {
+  const handleLearningWordUpdate = (id: string, attempt: PlanetReviewAttempt & { result: LearningResult }) => {
     const userId = session?.user?.id;
     const current = latestWordsRef.current.find(word => word.id === id);
     if (!userId || authUserIdRef.current !== userId || !current || !attempt) throw new Error(copy("The learning record is missing its account or answer event.", "学习记录缺少账号或真实作答事件。"));
     try {
       const updated = persistLearningAttempt(userId, current, { ...attempt.result, submitted: attempt.submitted, usedDefinition: attempt.usedDefinition }, attempt.eventId, attempt.occurredAt);
+      dictation.record(current, attempt);
+      setReviewClock(Date.now());
       awardPlanetEffort(userId, effort => creditPlanetReview(effort, current, attempt));
-      const next = latestWordsRef.current.map(word => word.id === id ? { ...updated, tags: updates.tags ?? updated.tags } : word);
+      // Use the journal's projected error decay instead of calculating it again in the view.
+      let tags = current.tags ?? [];
+      if (attempt.result.status === 'incorrect' && !tags.includes('Mistake')) {
+        tags = [...tags, 'Mistake'];
+        void supabase.from('words').update({ tags }).eq('id', id).eq('user_id', userId)
+          .then(({ error }) => { if (error) console.warn('Failed to tag word as Mistake:', error.message); });
+      } else if (current.error_count > 0 && updated.error_count === 0) {
+        tags = tags.filter(tag => tag !== 'Mistake');
+      }
+      const next = latestWordsRef.current.map(word => word.id === id ? { ...updated, tags } : word);
       latestWordsRef.current = next;
       setWords(next);
       void syncPendingLearningProgress(userId).then(() => {
@@ -1908,9 +1968,9 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
     setTestConfig(null);
     setMode('DASHBOARD');
   };
-  const reviewDay = getShanghaiDateString(reviewClock);
   const visibleSaveNotice = saveNotice?.userId === dataUserId ? saveNotice : null;
-  const visibleDailyLoginReward = mode === 'TEST' ? null : dailyLoginReward;
+  const dailyLoginReward = loginReceipt?.day === reviewDay ? loginReceipt.reward : null;
+  const visibleDailyLoginReward = mode === 'DASHBOARD' && loginDetailsDay === reviewDay ? dailyLoginReward : null;
   const allowPopups = !visibleSaveNotice && !tourOpen && !showQuickTestModal && !showGamePickerModal && !apiDialog && !showAccountPanel && !showGlobalLeaderboard;
   const monster = useLocalMonsterDay();
   const tourBatch = tour && typeof tour === 'object' ? savedTourBatch(tour, visibleWords) : null;
@@ -1940,20 +2000,12 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-tour="help"]')?.focus({ preventScroll: true }));
     }
   };
-  const reviewDataReady = !loadingData && !dataError
-    && loadedDataIdentityRef.current?.userId === dataUserId
-    && loadedDataIdentityRef.current?.revision === dataIdentityRevision;
-  const reviewBlocked = reviewDay !== loginReviewDay || mode !== 'DASHBOARD' || !!dailyLoginReward || !!pendingCoinReward
-    || !allowPopups || !isReconciled || showAccountPanel || showGlobalLeaderboard
-    || showDeleteConfirm || !!conflictModal;
-  const reviewPending = shouldShowDailyReviewReminder({ userId: dataUserId, day: reviewDay, dueCount: dueWords.length,
-    dataReady: reviewDataReady, rewardReady: dailyRewardSettled, blocked: reviewBlocked }, reviewHistoryRef.current);
+  const quizNotice = mode === 'DASHBOARD' && pendingCoinReward?.source === 'quiz' ? pendingCoinReward : null;
   useEffect(() => {
-    if (reviewPending) {
-      reviewHistoryRef.current.markSeen(dataUserId!, reviewDay);
-      setReviewReminderOwner(dataUserId);
-    }
-  }, [dataUserId, reviewDay, reviewPending]);
+    if (!quizNotice || !allowPopups || visibleDailyLoginReward) return;
+    const timer = window.setTimeout(() => setPendingCoinReward(value => value === quizNotice ? null : value), 5000);
+    return () => window.clearTimeout(timer);
+  }, [quizNotice, allowPopups, visibleDailyLoginReward]);
 
   if (!isSupabaseConfigured) {
     return (
@@ -2022,7 +2074,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
   }
 
   const accountName = accountProfile?.username?.trim() || session.user.email?.split('@')[0] || copy('My profile', '个人信息');
-  const accountDue = mode === 'DASHBOARD' ? dueWords.length : 0;
+  const accountDue = dueWords.length;
   const profileOpen = showAccountPanel || tourPreview === 'profile';
 
   return (
@@ -2225,6 +2277,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
       <header className="h-16 border-b border-mid-charcoal bg-dark-charcoal/80 backdrop-blur-md fixed top-0 left-0 right-0 z-50 px-6 flex items-center justify-between">
         <div role="button" tabIndex={0} onKeyDown={activatePanelFromKeyboard} className="relative flex items-center cursor-pointer" onClick={() => {
           if (mode === 'INPUT') { inputExit.current?.(); return; }
+          if (mode === 'TEST' && classicExit.current) { classicExit.current(); return; }
           setMode('DASHBOARD');
           setEditingSessionId(null);
           setTestConfig(null);
@@ -2237,6 +2290,18 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
           <h1 lang="en" className="pl-16 font-headline text-3xl tracking-[0.02em] text-electric-blue">VOCAB MONSTER</h1>
         </div>
         <div className="flex items-center gap-4">
+          {quizNotice && allowPopups && !visibleDailyLoginReward && (
+            <span role="status" className="text-sm font-semibold text-amber-300">
+              {copy(`Practice reward +${quizNotice.amount} coins`, `练习奖励 +${quizNotice.amount} 金币`)}
+            </span>
+          )}
+          {mode === 'DASHBOARD' && dailyLoginReward && !quizNotice && (
+            <button type="button" aria-haspopup="dialog" onClick={() => setLoginDetailsDay(reviewDay)}
+              className="inline-flex min-h-9 items-center gap-1 rounded-full border border-amber-400/30 bg-amber-400/5 px-3 text-sm font-semibold text-amber-300 hover:bg-amber-400/15">
+              {copy(`Login +${dailyLoginReward.total_awarded} coins`, `登录奖励 +${dailyLoginReward.total_awarded} 金币`)}
+              <span className="material-symbols-outlined text-base" aria-hidden="true">chevron_right</span>
+            </button>
+          )}
           {mode === 'DASHBOARD' && (
             <button
               type="button"
@@ -2377,22 +2442,15 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
           ) : (
             <TestModeV2
               key={session.user.id}
+              userId={session.user.id}
+              exitRef={classicExit}
               allWords={testWords}
-              sessions={sessions}
               initialSessionIds={testConfig?.sessionIds || []}
               initialWordIds={testConfig?.wordIds}
+              todayCount={today.total}
               onUpdateWord={handleLearningWordUpdate}
               onSaveComplete={updateLocalStats}
-              onComplete={async (summary: CompletedTestSummary) => {
-                try {
-                  await updateLocalStats(summary);
-                  if (authUserIdRef.current === session?.user?.id) setMode('DASHBOARD');
-                } catch (error) {
-                  console.error('[TestComplete] Local persistence failed:', error);
-                  showLocalizedNotification("Test results have not been saved. Keep the results page open and try again.", "测试结果尚未保存，请保留结果页并重试。", 'error');
-                }
-              }}
-              onCancel={() => setMode('DASHBOARD')}
+              onExit={() => setMode('DASHBOARD')}
             />
           )
         )}
@@ -2515,8 +2573,9 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
         {/* Quick Test Modal */}
         {showQuickTestModal && (
             <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[100] flex items-center justify-center p-6 animate-in fade-in duration-300">
-                <div className="bg-light-charcoal border border-mid-charcoal rounded-3xl p-8 max-w-md w-full shadow-2xl scale-in-center">
+                <div className="bg-light-charcoal border border-mid-charcoal rounded-3xl p-8 max-w-md max-h-full overflow-y-auto w-full shadow-2xl scale-in-center">
                     <h3 className="text-3xl font-headline text-white mb-5 tracking-tight">{copy('CHOOSE TEST MODE', '选择测试模式')}</h3>
+                    <QuickTestProgress {...today} />
                     
                     <div className="grid gap-4">
                         <button
@@ -2599,7 +2658,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
             />
         )}
         
-        {allowPopups && mode === 'DASHBOARD' && reviewReminderOwner === session.user.id && dueWords.length > 0 && !dailyLoginReward && !pendingCoinReward && (
+        {allowPopups && mode === 'DASHBOARD' && reviewReminderOwner === session.user.id && dueWords.length > 0 && !visibleDailyLoginReward && (
           <DailyReviewReminder count={dueWords.length} anchorRef={accountButtonRef}
             onClose={() => { setReviewReminderOwner(null); accountButtonRef.current?.focus(); }}
             onStart={() => {
@@ -2609,7 +2668,7 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
         )}
 
         {/* Queued rewards wait until save feedback clears the center of the screen. */}
-        {allowPopups && mode !== 'TEST' && !dailyLoginReward && !pendingCoinReward && !reviewPending && reviewReminderOwner !== session.user.id && achievementQueue.length > 0 && (
+        {allowPopups && mode !== 'TEST' && !visibleDailyLoginReward && !pendingCoinReward && reviewReminderOwner !== session.user.id && achievementQueue.length > 0 && (
             <AchievementUnlockModal
                 achievement={achievementQueue[0].achievement}
                 coinsAwarded={achievementQueue[0].coinsAwarded}
@@ -2621,12 +2680,12 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
         {allowPopups && visibleDailyLoginReward && (
           <DailyLoginRewardModal
             reward={visibleDailyLoginReward}
-            onClose={() => setDailyLoginReward(null)}
+            onClose={() => { setLoginReceipt(null); setLoginDetailsDay(null); }}
           />
         )}
 
         {/* Coin Reward Popup (quiz / puzzle / achievement bonus) */}
-        {allowPopups && !visibleDailyLoginReward && pendingCoinReward && (
+        {allowPopups && !quizNotice && !(mode === 'TEST' && testConfig?.kind === 'CLASSIC') && !visibleDailyLoginReward && pendingCoinReward && (
           <CoinRewardPopup
             amount={pendingCoinReward.amount}
             source={pendingCoinReward.source}
@@ -2671,7 +2730,6 @@ const App: React.FC<{ skipLanding?: boolean; entryHash?: string }> = ({ skipLand
           onReview={() => {
             setShowAccountPanel(false);
             playCompanionSound('page');
-            reviewHistoryRef.current.markSeen(session.user.id, getShanghaiDateString());
             setReviewReminderOwner(session.user.id);
           }}
           memoryStatus={memoryStatus}

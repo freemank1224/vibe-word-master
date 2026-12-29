@@ -364,6 +364,7 @@ export const WORD_LEARNING_CONFIG = {
   // ============================================
   leaderboard: {
     // Display rules only. The ranking RPC supplies the total and all four components.
+    minimumDailyDictationWords: 10,
     points: { perManualWord: 10, dailyWordLimit: 20, manualOnlySince: '2026-12-24' },
 
     /**
