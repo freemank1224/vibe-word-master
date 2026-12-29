@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkClassicCopy, checkClassicPractice, summarizeClassic, type ClassicResultItem } from '../../utils/classicResults.ts';
+import { checkClassicCopy, checkClassicPractice, classicAnswerFlags, summarizeClassic, type ClassicResultItem } from '../../utils/classicResults.ts';
 
 function item(name: string, overrides: Partial<ClassicResultItem> = {}): ClassicResultItem {
   return {
@@ -34,10 +34,20 @@ test('a full set of due reviews counts even with no extra practice', () => {
   assert.equal(stats.practice.length, 0);
 });
 
-test('reveals without a submission do not earn an attempt, and a retry leaves the formal result unchanged', () => {
-  const original = item('friend', { correct: false, score: 0, submitted: false, wasRevealed: true });
+test('manual and automatic reveals both require copying, even before the first attempt', () => {
+  const revealed = { correct: false, wasRevealed: true, submitted: true };
+  assert.deepEqual(classicAnswerFlags('shown'), { ...revealed, submitted: false });
+  assert.deepEqual(classicAnswerFlags('shown', 'frend'), revealed);
+  assert.deepEqual(classicAnswerFlags('copy', 'frend'), revealed);
+  assert.deepEqual(classicAnswerFlags('correct'), { correct: true, wasRevealed: false, submitted: true });
+});
+
+test('copying after a direct reveal does not earn an attempt or change the formal result', () => {
+  const original = item('friend', { ...classicAnswerFlags('shown'), score: 0 });
   const stats = summarizeClassic([original]);
   assert.deepEqual([stats.correct, stats.attempted, stats.reviewed, stats.due], [0, 0, 0, 1]);
+  assert.equal(checkClassicCopy(original.word, 'frien'), 'retry');
+  assert.equal(checkClassicCopy(original.word, 'friend'), 'correct');
   assert.equal(checkClassicPractice(stats.practice[0], 'friend'), 'correct');
   assert.deepEqual(summarizeClassic([original]), stats);
   assert.equal(original.correct, false);
@@ -52,7 +62,7 @@ test('with no reveals, take at most two distinct helped words in their original 
   assert.equal(stats.counts.guided, 4);
 });
 
-test('practice ignores empty, mixed-script and repeated wrong responses, then ends on a second distinct attempt', () => {
+test('practice ignores empty, mixed-script and repeated wrong responses, then reveals on a second distinct miss', () => {
   const { word } = item('friend');
   assert.equal(checkClassicPractice(word, '　 '), 'empty');
   assert.equal(checkClassicPractice(word, 'fr朋友'), 'ime');
@@ -62,9 +72,20 @@ test('practice ignores empty, mixed-script and repeated wrong responses, then en
   assert.equal(checkClassicPractice(word, 'ＦＲＩＥＮＤ', 'frend'), 'correct');
 });
 
+test('practice after a reveal keeps requiring the complete spelling and never awards recall credit', () => {
+  const { word } = item('puff');
+  assert.equal(checkClassicPractice(word, 'puf', 'pof'), 'shown');
+  const copy = (value: string) => checkClassicPractice(word, value, 'pof', true);
+  assert.equal(copy(''), 'empty');
+  assert.equal(copy('p风'), 'ime');
+  for (const miss of ['pof', 'puf', 'puf', 'pufff', 'puf']) assert.equal(copy(miss), 'retry');
+  assert.equal(copy(' ＰＵＦＦ '), 'copied');
+  assert.equal(checkClassicPractice(word, 'puff', 'pof'), 'correct');
+});
+
 test('each required copy must match the entire model regardless of the optional practice limit', () => {
   const failed = ['puff', 'flip', 'fluffy', 'ice cream'].map(text => item(text, {
-    correct: false, score: 0, wasRevealed: true, requiresCopy: true, hadMistake: true,
+    correct: false, score: 0, wasRevealed: true, hadMistake: true,
   }));
   const before = summarizeClassic(failed);
   assert.equal(before.practice.length, 2);

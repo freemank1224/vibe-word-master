@@ -18,7 +18,7 @@ import { dictationRankRule } from '../utils/dailyPoints';
 import type { LearningResult } from '../services/learningRecordStore';
 import { playCompanionSound } from '../utils/companionSound';
 import { assessClassicInput, buildClassicSummary, classicLearningResult } from '../services/classicTest';
-import { checkClassicCopy } from '../utils/classicResults';
+import { checkClassicCopy, classicAnswerFlags } from '../utils/classicResults';
 import { meaningWithoutAnswer, needsMeaningContext, normalizeSpelling, spellingFeedback } from '../utils/classicSpelling';
 import { previousClassicProgress, rememberClassicProgress } from '../utils/classicProgress';
 import { ClassicTestResults, type ClassicResultItem } from './ClassicTestResults';
@@ -208,12 +208,14 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   const answerLocked = useRef(false);
   const saving = useRef(false);
   const field = useRef<HTMLInputElement>(null);
+  const practiceCopyField = useRef<HTMLInputElement>(null);
   const nextButton = useRef<HTMLButtonElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const currentWord = queue[currentIndex];
   const finished = isStarted && currentIndex === queue.length;
   const resolved = results[currentIndex];
-  const copying = !!resolved?.requiresCopy && !copyDone;
+  const isRevealed = !!resolved?.wasRevealed;
+  const copying = isRevealed && !copyDone;
   const wordComplete = !!resolved && !copying;
   const historyItems = useMemo(() => {
     if (!currentIndex || finished) return [];
@@ -222,7 +224,6 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
       <HistoryCard key={result.id} result={result} word={latest.get(result.id) ?? result.word} />
     ));
   }, [currentIndex, results, allWords, finished]);
-  const isRevealed = !!resolved?.wasRevealed;
   const [streak, setStreak] = useState(0);
   const [currentWordElapsedMs, setCurrentWordElapsedMs] = useState(0);
   const [liveCharsPerMinute, setLiveCharsPerMinute] = useState(0);
@@ -453,7 +454,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   }, [resolved, confirmExit, manualContinue, advance]);
 
   const requestExit = () => {
-    if (!isStarted || (!copying && summary && saveState === 'saved')) { onExit(); return; }
+    if (!isStarted || (!copying && !practiceCopyField.current && summary && saveState === 'saved')) { onExit(); return; }
     if (!copying && summary && saveState === 'saving') { if (!finished) advance(); return; }
     setConfirmExit(true);
     dialogRef.current?.showModal();
@@ -472,7 +473,8 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     const completed = [...results, item];
     setResults(completed);
     setStreak(item.correct ? streak + 1 : 0);
-    if (item.requiresCopy) {
+    if (item.wasRevealed) {
+      composing.current = false;
       setInputValue('');
       setCorrection(undefined);
       setNotice('');
@@ -482,7 +484,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
       // Freeze the original outcome and duration now. Submit only after the last required copy.
       const round = buildClassicSummary(roundIdRef.current, attempt.occurredAt, queue, completed);
       setSummary(round);
-      if (!item.requiresCopy) void saveRound(round);
+      if (!item.wasRevealed) void saveRound(round);
     }
     rememberClassicProgress(userId, item.word, attempt.occurredAt, item.wasRevealed ? 'revealed'
       : item.hasUsedHint || item.usedDefinition ? 'hint' : item.hadMistake ? 'corrected' : 'independent');
@@ -685,11 +687,16 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   }
 
   const exitDialog = (
-    <dialog ref={dialogRef} onClose={() => setConfirmExit(false)}
+    <dialog ref={dialogRef} onClose={() => {
+      setConfirmExit(false);
+      practiceCopyField.current?.focus({ preventScroll: true });
+    }}
       className="m-auto w-[420px] rounded-3xl border border-white/10 bg-dark-charcoal p-7 text-center text-white shadow-2xl backdrop:bg-black/70">
       <h2 className="text-2xl font-bold">{copy('要先休息吗？', 'Take a break?')}</h2>
       <p className="my-5 text-gray-300">
-        {copying
+        {finished && saveState === 'saved'
+          ? copy('照着拼对这个词，就能继续加练。现在退出会结束加练，原测成绩已保存。', 'Copy the word to continue. Leaving ends practice. Your test is already saved.')
+          : copying
           ? copy('照着拼对这个词，就能继续。现在退出会保留练习记录，但这轮不交卷、不计分。', 'Copy the word to continue. Leaving keeps your practice history but ends this test without a score.')
           : summary || unsaved
           ? copy('这次还没存好。现在离开，未保存的记录会丢失。', 'Unsaved progress will be lost if you leave now.')
@@ -697,7 +704,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
       </p>
       <div className="flex justify-center gap-3">
         <button type="button" className="rounded-full bg-electric-blue px-6 py-3 font-bold text-black" onClick={() => dialogRef.current?.close()}>
-          {copying ? copy('接着拼', 'Keep spelling') : summary || unsaved ? copy('返回重试', 'Go back') : copy('接着练', 'Keep going')}
+          {copying || (finished && saveState === 'saved') ? copy('接着拼', 'Keep spelling') : summary || unsaved ? copy('返回重试', 'Go back') : copy('接着练', 'Keep going')}
         </button>
         <button type="button" className="rounded-full border border-white/20 px-6 py-3" onClick={onExit}>
           {copy('回首页', 'Go home')}
@@ -707,7 +714,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   );
 
   if (finished && summary) return <>
-    <ClassicTestResults items={results} summary={summary} saveState={saveState} todayCount={todayCount}
+    <ClassicTestResults items={results} summary={summary} saveState={saveState} todayCount={todayCount} practiceCopyField={practiceCopyField}
       onRetry={() => void saveRound(summary)} onExit={requestExit} onReplay={replay} onStopAudio={stopAudio} />
     {exitDialog}
   </>;
@@ -726,8 +733,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
 
   const resolveAnswer = (outcome: 'correct' | 'copy' | 'shown') => {
     if (answerLocked.current || audioFailed) return;
-    const correct = outcome === 'correct';
-    const submitted = outcome !== 'shown' || !!previous;
+    const { correct, submitted, wasRevealed } = classicAnswerFlags(outcome, previous);
     answerLocked.current = true;
     stopAudio();
     setPlaybackError(null);
@@ -743,8 +749,8 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     const item: TestWordResult = {
       id: currentWord.id, word: meaningWord, correct, score: result.score, timeSpentMs,
       averageCharsPerMinute: calculateAverageCharsPerMinute(currentWord.text, timeSpentMs),
-      hasUsedHint, usedDefinition, hadMistake: result.hadMistake, wasRevealed: !correct,
-      requiresCopy: outcome === 'copy', submitted, wasDue: getReviewSchedule(currentWord, startedAt.current).isDue, progressMessage,
+      hasUsedHint, usedDefinition, hadMistake: result.hadMistake, wasRevealed,
+      submitted, wasDue: getReviewSchedule(currentWord, startedAt.current).isDue, progressMessage,
     };
     saveAnswer({ item, attempt: {
       eventId: `${roundIdRef.current}:${currentIndex}:${item.id}`, occurredAt, result, submitted, usedDefinition,
@@ -833,7 +839,6 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     if (playbackError === 'replay') return copy('重听没播出来，可以再点一次。', 'Replay failed. You can listen again.');
     if (copying) return notice || copy('看着上面的单词拼一遍，按 Enter 检查。', 'Copy the word above, then press Enter to check.');
     if (copyDone) return copy('写对啦！再读一遍吧。', 'You spelled it! Say it once more.');
-    if (isRevealed) return copy('一起读一遍。结束后，可以遮住再拼。', 'Read along. You can try it again after the test.');
     if (resolved) {
       if (hasUsedHint || usedDefinition) return copy('跟着提示，拼对了！', 'You got it with a hint!');
       return (resolved.hadMistake ? correction?.success : resolved.progressMessage) || copy('拼对了！', 'Correct!');
@@ -1016,7 +1021,6 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                 <span className={`size-1.5 rounded-full ${resolved?.correct || copyDone ? 'bg-electric-green' : 'bg-electric-blue'}`} />
                 {copying ? copy('照着拼一遍', 'Copy the word')
                   : copyDone ? copy('已照着拼对', 'Copied correctly')
-                  : isRevealed ? copy('看过答案', 'Answer shown')
                   : resolved ? hasUsedHint || usedDefinition ? copy('看提示拼对', 'With help')
                   : resolved.hadMistake ? copy('改后拼对', 'Self-corrected') : copy('一次拼对', 'First try')
                   : copy(`还能试 ${MAX_ATTEMPTS - misses} 次`, `${MAX_ATTEMPTS - misses} tries left`)}
@@ -1109,7 +1113,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
               {!resolved && !unsaved && (
                 <p id="classic-reveal-note" className="mt-2 text-xs text-gray-400">
                   {audioFailed ? copy('重试录音不会用掉答题机会。', 'Retrying audio does not use a try.')
-                    : copy('按 Enter 检查。点「看答案」，这题会记作看过答案。', 'Enter to check. Showing the answer ends this question.')}
+                    : copy('按 Enter 检查。点「看答案」后，要照着拼对一遍才能继续。', 'Press Enter to check. After showing the answer, copy it correctly to continue.')}
                 </p>
               )}
             </div>

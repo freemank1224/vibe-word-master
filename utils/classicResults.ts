@@ -7,13 +7,21 @@ export interface ClassicResultItem extends Omit<CompletedTestWordResult, 'id'> {
   usedDefinition: boolean;
   hadMistake: boolean;
   wasRevealed: boolean;
-  requiresCopy?: boolean;
   submitted: boolean;
   wasDue: boolean;
   progressMessage?: string;
 }
 
 export type ClassicCategory = 'first' | 'corrected' | 'guided' | 'shown';
+
+/** Every reveal starts a copy. Only submissions before that reveal count as attempts. */
+export function classicAnswerFlags(outcome: 'correct' | 'copy' | 'shown', previous?: string) {
+  return {
+    correct: outcome === 'correct',
+    wasRevealed: outcome !== 'correct',
+    submitted: outcome !== 'shown' || !!previous,
+  };
+}
 
 export function classicCategory(item: ClassicResultItem): ClassicCategory {
   if (item.wasRevealed || !item.correct || !item.submitted) return 'shown';
@@ -62,9 +70,10 @@ export function checkClassicCopy(word: WordEntry, raw: string) {
   return answer === normalizeSpelling(word.text) ? 'correct' : 'retry';
 }
 
-/** Optional recall practice ends on the second distinct miss. */
-export function checkClassicPractice(word: WordEntry, raw: string, firstMiss?: string) {
+/** Two distinct misses reveal the model. A copy never counts as unaided recall. */
+export function checkClassicPractice(word: WordEntry, raw: string, firstMiss?: string, copying = false) {
   const result = checkClassicCopy(word, raw);
+  if (copying) return result === 'correct' ? 'copied' : result;
   if (result !== 'retry' || !firstMiss) return result;
   return normalizeSpelling(raw) === normalizeSpelling(firstMiss) ? 'unchanged' : 'shown';
 }

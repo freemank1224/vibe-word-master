@@ -19,6 +19,7 @@ interface Props {
   todayCount: number;
   summary: CompletedTestSummary;
   saveState: 'saving' | 'saved' | 'error';
+  practiceCopyField: React.Ref<HTMLInputElement | null>;
   onRetry: () => void;
   onExit: () => void;
   onReplay: (word: WordEntry) => Promise<boolean>;
@@ -88,7 +89,7 @@ function ResultsDetails({ items, summary, repaired, correct }: Pick<Props, 'item
   );
 }
 
-type PracticeProps = Pick<Props, 'onReplay' | 'onStopAudio'> & {
+type PracticeProps = Pick<Props, 'onReplay' | 'onStopAudio' | 'practiceCopyField'> & {
   word: WordEntry;
   number: number;
   total: number;
@@ -97,17 +98,20 @@ type PracticeProps = Pick<Props, 'onReplay' | 'onStopAudio'> & {
   onFinish: () => void;
 };
 
-function PracticeCard({ word, number, total, onCorrect, onNext, onFinish, onReplay, onStopAudio }: PracticeProps) {
+function PracticeCard({ word, number, total, onCorrect, onNext, onFinish, onReplay, onStopAudio, practiceCopyField }: PracticeProps) {
   const { isZh } = useLanguage();
   const input = useRef<HTMLInputElement>(null);
   const next = useRef<HTMLButtonElement>(null);
   const composing = useRef(false);
   const [value, setValue] = useState('');
   const [firstMiss, setFirstMiss] = useState('');
-  const [status, setStatus] = useState<ReturnType<typeof checkClassicPractice>>();
+  const [status, setStatus] = useState<ReturnType<typeof checkClassicPractice> | 'shortcut'>();
+  const [revealed, setRevealed] = useState(false);
   const [failed, setFailed] = useState(false);
-  const done = status === 'correct' || status === 'shown';
-  const feedback = firstMiss ? spellingFeedback(word.text, status === 'unchanged' ? value : firstMiss, isZh) : undefined;
+  const done = status === 'correct' || status === 'copied';
+  const copying = revealed && !done;
+  const feedback = status === 'retry' || status === 'unchanged' ? spellingFeedback(word.text, value, isZh) : undefined;
+  React.useImperativeHandle(practiceCopyField, () => copying ? input.current : null, [copying]);
   const mark = (status === 'retry' || status === 'unchanged') && feedback?.position !== undefined
     ? { position: feedback.position, length: feedback.length ?? 1, tone: 'retry' as const } : undefined;
   const meaning = meaningWithoutAnswer(chineseWordMeaning(word), word.text);
@@ -137,28 +141,36 @@ function PracticeCard({ word, number, total, onCorrect, onNext, onFinish, onRepl
   useLayoutEffect(() => {
     if (done) next.current?.focus();
     else input.current?.focus();
-  }, [done]);
+  }, [done, copying]);
+
+  function preventCopyShortcut(event: React.SyntheticEvent) {
+    event.preventDefault();
+    input.current?.focus();
+    setStatus('shortcut');
+  }
 
   function check() {
     if (done || composing.current) return;
-    const result = checkClassicPractice(word, value, firstMiss);
-    if (failed && result !== 'correct') {
+    const result = checkClassicPractice(word, value, firstMiss, copying);
+    if (!copying && failed && result !== 'correct') {
       input.current?.focus();
       return;
     }
     setStatus(result);
-    if (result === 'correct') {
+    if (result === 'correct' || result === 'copied') {
       request.current++;
       setFailed(false);
       audio.current.onStopAudio();
-      onCorrect();
+      if (result === 'correct') onCorrect();
     } else if (result === 'shown') {
+      setRevealed(true);
+      setValue('');
       void replay();
     } else {
       const field = input.current;
       field?.focus();
       if (result === 'retry' || result === 'unchanged') {
-        if (result === 'retry') setFirstMiss(value);
+        if (result === 'retry' && !copying) setFirstMiss(value);
         const { position, length } = spellingFeedback(word.text, value, isZh);
         if (position !== undefined) field?.setSelectionRange(position, position + (length ?? 1));
       }
@@ -166,43 +178,58 @@ function PracticeCard({ word, number, total, onCorrect, onNext, onFinish, onRepl
   }
 
   const message = {
-    empty: isZh ? '先拼一个字母，也可以点重听。' : 'Type a letter or listen again.',
+    empty: copying
+      ? (isZh ? '看着上面的单词，从第一个字母开始拼。' : 'Start with the first letter of the word above.')
+      : (isZh ? '先拼一个字母，也可以点重听。' : 'Type a letter or listen again.'),
     ime: isZh ? '切到英文输入，再试一次。' : 'Switch to English input and try again.',
     unchanged: isZh ? '改一改再试，或者听一遍。' : 'Change your spelling or listen again.',
-    retry: feedback?.message,
+    retry: copying ? (feedback?.position == null
+      ? (isZh ? '对照上面的单词，一个字母一个字母地看。' : 'Check each letter against the word above.')
+      : feedback.clue) : feedback?.message,
     correct: firstMiss
       ? (isZh ? '跟着线索，你改对了！' : 'You used the clue and got it right!')
       : (isZh ? '遮住答案，你也拼出来了！' : 'You spelled it with the answer hidden!'),
-    shown: isZh ? '先放一放，下次再听听这个词。' : 'Take a break. You can try this word another time.',
+    shown: isZh ? '看着上面的单词拼一遍，按 Enter 检查。' : 'Copy the word above, then press Enter to check.',
+    copied: isZh ? '写对啦！再读一遍吧。' : 'You spelled it! Say it once more.',
+    shortcut: isZh ? '自己敲一遍，更容易记住哦。' : 'Type the word yourself to help remember it.',
   };
-  const hint = status ? message[status] : firstMiss ? (isZh ? '改好后，按 Enter 检查。' : 'Press Enter to check your changes.')
+  const hint = status ? message[status] : copying ? message.shown : firstMiss ? (isZh ? '改好后，按 Enter 检查。' : 'Press Enter to check your changes.')
     : (isZh ? '听一遍，把这个词拼出来。' : 'Listen and spell the word.');
+  const copyLabel = isZh ? '照着拼一遍' : 'Copy the word';
+  const inputLabel = copying ? copyLabel : (isZh ? '凭记忆输入单词' : 'Spell from memory');
   return (
     <section className="ctr-practice ctr-sheet" aria-labelledby="ctr-practice-title"
+      onPasteCapture={copying ? preventCopyShortcut : undefined}
+      onDropCapture={copying ? preventCopyShortcut : undefined}
       onMouseDown={event => {
         if (!(event.target as Element).closest('input, button') && document.activeElement === input.current) {
           event.preventDefault();
         }
       }}>
       <div className="ctr-strip">
-        <span>{isZh ? '遮住再拼' : 'Spell it again'}　{number} / {total}</span>
+        <span>{revealed ? copyLabel : isZh ? '遮住再拼' : 'Spell it again'}　{number} / {total}</span>
         <span>{isZh ? '加练不计分' : 'Unscored practice'}</span>
       </div>
       <div className="ctr-prompt">
-        <DailyCompanion size={112} pose={status === 'correct' ? 'celebrate' : done ? 'read' : 'think'} />
-        <h2 id="ctr-practice-title" className="font-display-cn">{meaning || (isZh ? '听发音，拼单词' : 'Listen and spell')}</h2>
+        {copying
+          ? <div id="ctr-copy-model" className="classic-copy-model font-serif" dir="auto"
+              style={{ fontSize: `clamp(24px, min(8.5vh, ${1100 / Math.max(1, word.text.length)}px), 80px)` }}>
+              {word.text}
+            </div>
+          : <DailyCompanion size={112} pose={done ? 'celebrate' : 'think'} />}
+        <h2 id="ctr-practice-title" className="font-display-cn">{meaning || (copying ? copyLabel : isZh ? '听发音，拼单词' : 'Listen and spell')}</h2>
       </div>
-      <LargeWordInput value={done ? word.text : value} inputRef={input} fitLongWords fillWidth maxWidth="100%" manageFocus={false}
-        disabled={done} status={status === 'correct' ? 'correct' : 'idle'}
+      <LargeWordInput key={revealed ? 'copy' : 'recall'} value={done ? word.text : value} inputRef={input} fitLongWords fillWidth maxWidth="100%" manageFocus={false}
+        disabled={done} status={done ? 'correct' : 'idle'}
         onChange={text => { setValue(text); setStatus(undefined); }} onEnter={check}
         onCompositionStart={() => { composing.current = true; }}
         onCompositionEnd={() => { composing.current = false; }}
-        ariaLabel={done ? (isZh ? '正确拼写' : 'Correct spelling') : (isZh ? '凭记忆输入单词' : 'Spell from memory')}
-        ariaDescribedBy="ctr-practice-title ctr-feedback"
+        ariaLabel={done ? (isZh ? '正确拼写' : 'Correct spelling') : inputLabel}
+        ariaDescribedBy={copying ? 'ctr-copy-model ctr-practice-title ctr-feedback' : 'ctr-practice-title ctr-feedback'}
         ariaInvalid={status === 'retry' || status === 'unchanged'}
-        spellingMark={mark} placeholder={isZh ? '凭记忆输入单词' : 'Spell from memory'} />
-      <div id="ctr-feedback" role="status" className="ctr-feedback" data-correct={status === 'correct'}>
-        <p>{hint} {!done && firstMiss && <span>{isZh ? '还能试 1 次' : '1 try left'}</span>}</p>
+        spellingMark={mark} placeholder={copying ? '' : inputLabel} />
+      <div id="ctr-feedback" role="status" className="ctr-feedback" data-correct={done}>
+        <p>{hint} {!done && !copying && firstMiss && <span>{isZh ? '还能试 1 次' : '1 try left'}</span>}</p>
         {failed && <p>{isZh ? '没播出来，点重听再试。' : 'Audio unavailable. Try listening again.'}</p>}
       </div>
       <div className="ctr-actions">
@@ -211,14 +238,14 @@ function PracticeCard({ word, number, total, onCorrect, onNext, onFinish, onRepl
               {number === total ? (isZh ? '看收获' : 'View results') : (isZh ? '下一个' : 'Next word')}
             </button>
           : <button type="button" className="ctr-primary" data-ui-sound="off" onMouseDown={e => e.preventDefault()} onClick={check}>
-              {isZh ? '检查答案' : 'Check answer'}
+              {copying ? (isZh ? '检查拼写' : 'Check spelling') : (isZh ? '检查答案' : 'Check answer')}
             </button>}
         <button type="button" data-ui-sound="off" onMouseDown={e => e.preventDefault()}
           onClick={() => { (done ? next.current : input.current)?.focus(); void replay(); }}>
           <span className="material-symbols-outlined" aria-hidden="true">volume_up</span>{isZh ? '重听' : 'Listen again'}
         </button>
-        {!done && <button type="button" onClick={onNext}>{isZh ? '先放一放' : 'Skip for now'}</button>}
-        {(!done || number < total) && <button type="button" className="ctr-link" onClick={onFinish}>{isZh ? '结束加练' : 'End practice'}</button>}
+        {!done && !copying && <button type="button" onClick={onNext}>{isZh ? '先放一放' : 'Skip for now'}</button>}
+        {!copying && (!done || number < total) && <button type="button" className="ctr-link" onClick={onFinish}>{isZh ? '结束加练' : 'End practice'}</button>}
       </div>
     </section>
   );
@@ -228,9 +255,9 @@ function headline(stats: ReturnType<typeof summarizeClassic>, total: number, rep
   const { counts, attempted, correct, due } = stats;
   if (repaired.length === 1) return isZh ? `你把 ${repaired[0].text} 拼出来了！` : `You spelled ${repaired[0].text}!`;
   if (repaired.length) return isZh ? '加练的两个词都拼出来了！' : 'You got both practice words!';
-  if (!attempted) return isZh ? `这组你看过 ${total} 个词。` : `You looked at ${total} ${total === 1 ? 'word' : 'words'}.`;
+  if (!attempted) return isZh ? '这组词，你都照着拼对啦！' : 'You copied every word correctly!';
   if (!correct) return attempted === total ? (isZh ? '这组你都试过了。' : 'You tried every word.')
-    : (isZh ? `这组你动手拼了 ${attempted} 个词。` : `You tried ${attempted} of ${total}.`);
+    : (isZh ? `看答案前，你试拼了 ${attempted} 个词。` : `You tried ${attempted} of ${total} before seeing the answers.`);
   if (total === 1) return isZh ? (counts.guided ? '跟着线索，你拼对了！' : '这个词拼对了！') : 'You spelled it!';
   if (counts.guided === total) return isZh ? `跟着线索，${total} 个词都拼出来了！` : 'You got them all with a little help!';
   if (due === total && correct === total) return isZh ? `复习的 ${total} 个词都拼对了！` : 'You got every review word right!';
@@ -239,7 +266,7 @@ function headline(stats: ReturnType<typeof summarizeClassic>, total: number, rep
 }
 
 // Optional recall stays on this results screen. No score, reward or review writes.
-export function ClassicTestResults({ items, todayCount, summary, saveState, onRetry, onExit, onReplay, onStopAudio }: Props) {
+export function ClassicTestResults({ items, todayCount, summary, saveState, practiceCopyField, onRetry, onExit, onReplay, onStopAudio }: Props) {
   const { isZh } = useLanguage();
   const stats = summarizeClassic(items);
   const { counts, practice, correct, attempted, due, reviewed } = stats;
@@ -248,7 +275,7 @@ export function ClassicTestResults({ items, todayCount, summary, saveState, onRe
   const current = index === null ? undefined : practice[index];
   const action = useRef<HTMLButtonElement>(null);
   const screen = useRef<HTMLDivElement>(null);
-  const copied = items.filter(item => item.requiresCopy).length;
+  const copied = counts.shown;
   const failed = saveState === 'error';
   const canPractice = !!practice.length && index === null && saveState === 'saved';
   useLayoutEffect(() => {
@@ -260,6 +287,8 @@ export function ClassicTestResults({ items, todayCount, summary, saveState, onRe
   if (repaired.length) {
     message = isZh ? `刚刚改对 ${repaired.length} 个。原测答对 ${correct}/${items.length}。`
       : `You got ${repaired.length} in practice. Your original score was ${correct}/${items.length}.`;
+  } else if (!attempted) {
+    message = isZh ? '下次先听一听，自己试着拼。' : 'Next time, listen and try spelling on your own first.';
   } else if (copied) {
     message = isZh ? `你照着拼对了 ${copied} 个词。原测答对 ${correct}/${items.length}。`
       : `You copied ${copied} ${copied === 1 ? 'word' : 'words'} correctly. Original test: ${correct}/${items.length}.`;
@@ -280,7 +309,7 @@ export function ClassicTestResults({ items, todayCount, summary, saveState, onRe
       if (event.detail > 1 && (event.target as Element).closest('button')) { event.preventDefault(); event.stopPropagation(); }
     }}>
       {current ? (
-        <PracticeCard key={current.id} word={current} number={index! + 1} total={practice.length}
+        <PracticeCard key={current.id} word={current} number={index! + 1} total={practice.length} practiceCopyField={practiceCopyField}
           onReplay={onReplay} onStopAudio={onStopAudio}
           onCorrect={() => setRepaired(prev => prev.some(word => word.id === current.id) ? prev : [...prev, current])}
           onNext={() => setIndex(index! + 1)} onFinish={() => setIndex(practice.length)} />
@@ -314,7 +343,7 @@ export function ClassicTestResults({ items, todayCount, summary, saveState, onRe
             </dl>
           </div>
           {due > 0 && <p className="ctr-due">{isZh ? '到期复习' : 'Due reviews'} {reviewed}/{due}
-            {reviewed !== due && (isZh ? ' · 只看答案的词不计入' : ' · Only attempted words count')}</p>}
+            {reviewed !== due && (isZh ? ' · 看答案前没试拼的词不计入' : ' · Only attempts before seeing the answer count')}</p>}
           {saveState === 'saved' &&
             <p className="mt-3 text-center text-base text-gray-300">
               {isZh ? `本轮得分 ${summary.totalScore} 分。` : `This round: ${summary.totalScore} points. `}{dictationProgress(todayCount, isZh)}

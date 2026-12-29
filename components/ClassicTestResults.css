@@ -120,6 +120,11 @@
   padding: 26px 36px 38px;
 }
 .ctr-prompt { display: grid; place-items: center; margin-top: 12px; gap: 8px; }
+.ctr-prompt .classic-copy-model {
+  max-width: 100%;
+  max-height: 16vh;
+  text-align: center;
+}
 .ctr-prompt h2 { max-height: 16vh; overflow-y: auto; text-align: center; }
 .ctr-practice [data-input-variant='default'] input::placeholder { font-size: 30px; }
 .ctr-feedback { min-height: 62px; text-align: center; color: var(--amber); font-size: 19px; }
