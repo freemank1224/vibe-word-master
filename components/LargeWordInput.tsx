@@ -6,6 +6,7 @@ import './LargeWordInput.css';
 interface LargeWordInputProps {
   value: string;
   onChange: (val: string) => void;
+  onInput?: React.InputEventHandler<HTMLInputElement>;
   onEnter?: () => void;
   placeholder?: string;
   disabled?: boolean;
@@ -44,6 +45,7 @@ interface LargeWordInputProps {
 export const LargeWordInput: React.FC<LargeWordInputProps> = ({ 
   value, 
   onChange, 
+  onInput,
   onEnter, 
   placeholder, 
   disabled,
@@ -237,6 +239,7 @@ export const LargeWordInput: React.FC<LargeWordInputProps> = ({
                 else field.setSelectionRange(field.value.length, field.value.length);
               }), { once: true });
             }}
+            onInput={onInput}
             onChange={(e) => {
               if (embedded || neutralBlocks) setSelectionPosition(e.target.selectionStart);
               onChange(e.target.value);

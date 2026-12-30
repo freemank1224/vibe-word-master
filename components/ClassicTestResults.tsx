@@ -8,6 +8,8 @@ import { meaningWithoutAnswer, spellingFeedback } from '../utils/classicSpelling
 import { chineseWordMeaning } from '../utils/wordMeaningLocale';
 import { Confetti } from './Confetti';
 import { DailyCompanion } from './DailyCompanion';
+import { useTypingMusic } from '../hooks/useTypingMusic';
+import { LetterSpark, TypingCompanion } from './TypingCompanion';
 import { LargeWordInput } from './LargeWordInput';
 import { MeaningFlipCard } from './MeaningFlipCard';
 import './ClassicTestResults.css';
@@ -103,6 +105,8 @@ function PracticeCard({ word, number, total, onCorrect, onNext, onFinish, onRepl
   const input = useRef<HTMLInputElement>(null);
   const next = useRef<HTMLButtonElement>(null);
   const composing = useRef(false);
+  const music = useTypingMusic(number - 1);
+  const reading = useRef(true);
   const [value, setValue] = useState('');
   const [firstMiss, setFirstMiss] = useState('');
   const [status, setStatus] = useState<ReturnType<typeof checkClassicPractice> | 'shortcut'>();
@@ -121,11 +125,15 @@ function PracticeCard({ word, number, total, onCorrect, onNext, onFinish, onRepl
 
   async function replay() {
     const id = ++request.current;
+    reading.current = true;
     audio.current.onStopAudio();
     setFailed(false);
     let ok = false;
     try { ok = await audio.current.onReplay(word); } catch { /* Offer a manual retry. */ }
-    if (request.current === id) setFailed(!ok);
+    if (request.current === id) {
+      reading.current = false;
+      setFailed(!ok);
+    }
   }
 
   // Each word mounts once. A parent refresh must not interrupt the current recording.
@@ -151,6 +159,7 @@ function PracticeCard({ word, number, total, onCorrect, onNext, onFinish, onRepl
 
   function check() {
     if (done || composing.current) return;
+    music.clear();
     const result = checkClassicPractice(word, value, firstMiss, copying);
     if (!copying && failed && result !== 'correct') {
       input.current?.focus();
@@ -211,18 +220,20 @@ function PracticeCard({ word, number, total, onCorrect, onNext, onFinish, onRepl
         <span>{isZh ? '加练不计分' : 'Unscored practice'}</span>
       </div>
       <div className="ctr-prompt">
-        {copying
-          ? <div id="ctr-copy-model" className="classic-copy-model font-serif" dir="auto"
+        <TypingCompanion music={music} onRefocus={() => input.current?.focus()}
+          pose={done ? 'celebrate' : copying ? 'read' : feedback ? 'wait' : 'think'} />
+        {copying && <div id="ctr-copy-model" className="classic-copy-model font-serif" dir="auto"
               style={{ fontSize: `clamp(24px, min(8.5vh, ${1100 / Math.max(1, word.text.length)}px), 80px)` }}>
               {word.text}
-            </div>
-          : <DailyCompanion size={112} pose={done ? 'celebrate' : 'think'} />}
+            </div>}
         <h2 id="ctr-practice-title" className="font-display-cn">{meaning || (copying ? copyLabel : isZh ? '听发音，拼单词' : 'Listen and spell')}</h2>
       </div>
       <LargeWordInput key={revealed ? 'copy' : 'recall'} value={done ? word.text : value} inputRef={input} fitLongWords fillWidth maxWidth="100%" manageFocus={false}
         disabled={done} status={done ? 'correct' : 'idle'}
+        fieldCorner={<LetterSpark beat={music.beat} value={value} />}
+        onInput={event => { if (!composing.current) music.play(event, reading.current); }}
         onChange={text => { setValue(text); setStatus(undefined); }} onEnter={check}
-        onCompositionStart={() => { composing.current = true; }}
+        onCompositionStart={() => { composing.current = true; music.clear(); }}
         onCompositionEnd={() => { composing.current = false; }}
         ariaLabel={done ? (isZh ? '正确拼写' : 'Correct spelling') : inputLabel}
         ariaDescribedBy={copying ? 'ctr-copy-model ctr-practice-title ctr-feedback' : 'ctr-practice-title ctr-feedback'}

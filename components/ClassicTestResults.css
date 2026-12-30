@@ -119,7 +119,16 @@
 .ctr-practice {
   padding: 26px 36px 38px;
 }
-.ctr-prompt { display: grid; place-items: center; margin-top: 12px; gap: 8px; }
+.ctr-prompt {
+  position: relative;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  min-height: 164px;
+  padding-inline: 146px;
+  margin-top: 12px;
+  gap: 8px;
+}
 .ctr-prompt .classic-copy-model {
   max-width: 100%;
   max-height: 16vh;

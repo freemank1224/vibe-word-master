@@ -2,14 +2,16 @@ import { getLocalMonsterDay } from './localMonsterDay.ts';
 import type { InteractionCue } from './interactionSounds';
 
 export type CompanionSound = 'peek' | 'page' | 'happy' | 'hello' | 'sparkle' | 'territory' | 'rest';
+type SoundCue = CompanionSound | InteractionCue | 'typing';
 
 const storageKey = 'vibe_companion_sound';
 const sampleRate = 24000;
 const tau = 2 * Math.PI;
-const durations: Record<CompanionSound | InteractionCue, number> = {
+const durations: Record<SoundCue, number> = {
   peek: 0.40, page: 0.29, happy: 0.36, hello: 0.41, sparkle: 0.44, territory: 0.94, rest: 0.32,
-  press: 0.042, select: 0.060, hover: 0.030,
+  press: 0.042, select: 0.060, hover: 0.030, typing: 0.145,
 };
+const noteFrequencies = [523.25, 587.33, 659.26, 783.99, 880]; // C5 D5 E5 G5 A5
 // Lower, rounder voices for the large sleepy monsters, lighter voices for the smaller ones.
 const voicePitches = [0.80, 0.89, 1.04, 1.11, 0.98, 1.16, 1.07];
 const listeners = new Set<() => void>();
@@ -19,6 +21,7 @@ let context: AudioContext | undefined;
 type SoundChannel = { requestId: number; playing?: { source: AudioBufferSourceNode; gain: GainNode } };
 const companion: SoundChannel = { requestId: 0 };
 const controls: SoundChannel = { requestId: 0 };
+const typing: SoundChannel = { requestId: 0 };
 
 export function companionSoundEnabled(): boolean {
   if (storageUnavailable || typeof window === 'undefined') return enabledInMemory;
@@ -40,7 +43,7 @@ function stopSound(channel: SoundChannel) {
 
 function preferenceChanged() {
   if (!companionSoundEnabled()) {
-    for (const channel of [companion, controls]) {
+    for (const channel of [companion, controls, typing]) {
       ++channel.requestId;
       stopSound(channel);
     }
@@ -142,14 +145,28 @@ function tap(samples: Float32Array, cue: InteractionCue) {
   }
 }
 
-function bufferFor(ctx: AudioContext, cue: CompanionSound | InteractionCue, day: number): AudioBuffer {
-  const pitch = voicePitches[day] ?? 1;
-  const key = ['peek', 'happy', 'hello', 'sparkle'].includes(cue) ? cue + pitch : cue;
+// A short, bright strike falls away first, leaving the softer tine ringing.
+function pluck(samples: Float32Array, frequency: number) {
+  for (let i = 0; i < samples.length; i++) {
+    const t = i / sampleRate;
+    const phase = tau * frequency * t;
+    const fade = Math.min(1, t / 0.004, (samples.length - 1 - i) / (0.018 * sampleRate));
+    samples[i] = fade * (0.054 * Math.sin(phase) * Math.exp(-23 * t)
+      + 0.013 * Math.sin(3.04 * phase) * Math.exp(-95 * t));
+  }
+}
+
+function bufferFor(ctx: AudioContext, cue: SoundCue, variant: number): AudioBuffer {
+  const pitch = cue === 'typing' ? noteFrequencies[variant] : voicePitches[variant] ?? 1;
+  const key = ['peek', 'happy', 'hello', 'sparkle', 'typing'].includes(cue) ? cue + pitch : cue;
   const cached = sounds.get(key);
   if (cached) return cached;
   const buffer = ctx.createBuffer(1, Math.round(durations[cue] * sampleRate), sampleRate);
   const samples = buffer.getChannelData(0);
   switch (cue) {
+    case 'typing':
+      pluck(samples, pitch);
+      break;
     case 'press':
     case 'select':
     case 'hover':
@@ -201,17 +218,16 @@ export function unlockInteractionAudio(): void {
   } catch { /* An unavailable audio device must not block the gesture. */ }
 }
 
-function playSound(cue: CompanionSound | InteractionCue, day: number, channel: SoundChannel): void {
+function playSound(cue: SoundCue, variant: number, channel: SoundChannel): void {
   try {
     if (cue !== 'hover' && typeof navigator !== 'undefined' && navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
     const ctx = getSoundContext();
-    // Browsers that already allow audio can respond to the first hover. Otherwise
-    // drop it; unlocking on a later gesture must never replay a past hover.
-    if (!ctx || (cue === 'hover' && ctx.state !== 'running')) return;
+    // Never replay a past hover or keystroke when audio unlocks later.
+    if (!ctx || ((cue === 'hover' || cue === 'typing') && ctx.state !== 'running')) return;
     const ticket = ++channel.requestId;
     const play = () => {
       if (ticket !== channel.requestId || ctx.state !== 'running' || document.hidden || !companionSoundEnabled()) return;
-      const buffer = bufferFor(ctx, cue, day);
+      const buffer = bufferFor(ctx, cue, variant);
       const source = ctx.createBufferSource();
       const gain = ctx.createGain();
       source.buffer = buffer;
@@ -244,4 +260,13 @@ export function playCompanionSound(cue: CompanionSound, day = getLocalMonsterDay
 
 export function playInteractionSound(cue: InteractionCue): void {
   playSound(cue, 0, controls);
+}
+
+export function playTypingNote(key: number): void {
+  if (!Number.isInteger(key) || key < 0 || key >= noteFrequencies.length) return;
+  playSound('typing', key, typing);
+}
+
+export function stopTypingNote(): void {
+  stopSound(typing);
 }

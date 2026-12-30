@@ -1,6 +1,9 @@
 import { useLocalMonsterDay } from '../hooks/useLocalMonsterDay';
 import './TestModeV2.css';
 import { DailyCompanion } from './DailyCompanion';
+import { useTypingMusic } from '../hooks/useTypingMusic';
+import { LetterSpark, TypingCompanion } from './TypingCompanion';
+import { streakCheer } from '../utils/typingMusic';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import type { WordEntry, CompletedTestSummary } from '../types';
 import { playWordAudio as playWordAudioService, preloadWordAudio } from '../services/dictionaryService';
@@ -16,7 +19,7 @@ import { forEachWithConcurrency, latestTestWordMeaning, preloadHintImage, random
 import { WORD_LEARNING_CONFIG } from '../config/wordLearningConfig';
 import { dictationRankRule } from '../utils/dailyPoints';
 import type { LearningResult } from '../services/learningRecordStore';
-import { playCompanionSound } from '../utils/companionSound';
+import { playCompanionSound, stopTypingNote } from '../utils/companionSound';
 import { assessClassicInput, buildClassicSummary, classicLearningResult } from '../services/classicTest';
 import { checkClassicCopy, classicAnswerFlags } from '../utils/classicResults';
 import { meaningWithoutAnswer, needsMeaningContext, normalizeSpelling, spellingFeedback } from '../utils/classicSpelling';
@@ -184,6 +187,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     && (!smartPlan || smartPlan.words.every((word, index) => word.id === queue[index]?.id)),
   [queue, smartPlan, targetCount]);
   const [currentIndex, setCurrentIndex] = useState(0);
+  const music = useTypingMusic(currentIndex);
   const [inputValue, setInputValue] = useState('');
   const [hintLevel, setHintLevel] = useState(0); // 0: Audio, 1: Letter Blocks, 2: Image + Meaning
   const [showChineseHint, setShowChineseHint] = useState(false);
@@ -343,6 +347,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   }, [queueSignature, retryFailedAudio]);
 
   const stopAudio = useCallback(() => {
+    stopTypingNote();
     playbackSequence.current++;
     void stopPronunciationAudio();
     window.speechSynthesis?.cancel();
@@ -382,16 +387,16 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
 
   const elapsed = () => pausedTime.current + (wordStartedAt.current ? Math.max(0, Date.now() - wordStartedAt.current) : 0);
   useEffect(() => {
-    if (!isStarted || finished || resolved || unsaved) return;
+    if (!isStarted || finished || wordComplete || unsaved) return;
     const timer = window.setInterval(() => {
       const windowMs = WORD_LEARNING_CONFIG.scoring.timing.speedWindowMs;
       const cutoff = Date.now() - windowMs;
       typingEventsRef.current = typingEventsRef.current.filter(time => time >= cutoff);
       setLiveCharsPerMinute(Math.round(typingEventsRef.current.length * 60000 / windowMs));
-      setCurrentWordElapsedMs(elapsed());
+      if (!copying) setCurrentWordElapsedMs(elapsed());
     }, 120);
     return () => clearInterval(timer);
-  }, [isStarted, finished, resolved, unsaved]);
+  }, [isStarted, finished, wordComplete, copying, unsaved]);
 
   const saveRound = async (round: CompletedTestSummary) => {
     if (saving.current) return;
@@ -478,6 +483,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
       setInputValue('');
       setCorrection(undefined);
       setNotice('');
+      typingEventsRef.current = [];
       setLiveCharsPerMinute(0);
     }
     if (completed.length === queue.length) {
@@ -764,6 +770,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   };
   const checkAnswer = () => {
     if (answerLocked.current || confirmExit || composing.current) return;
+    music.clear();
     focusInput();
     if (audioFailed) { void playQuestion(currentWord); return; }
     setPlaybackError(null);
@@ -791,6 +798,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
 
   const checkCopy = () => {
     if (!copying || composing.current || confirmExit) return;
+    music.clear();
     focusInput();
     setPlaybackError(null);
     const outcome = checkClassicCopy(currentWord, inputValue);
@@ -826,10 +834,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
       return;
     }
     if (answerLocked.current) return;
-    const now = Date.now();
-    if (!wordStartedAt.current && !audioFailed) wordStartedAt.current = now;
-    const added = Math.min(256, Math.max(1, value.length - inputValue.length));
-    for (let i = 0; i < added; i++) typingEventsRef.current.push(now);
+    if (!wordStartedAt.current && !audioFailed) wordStartedAt.current = Date.now();
     setInputValue(value);
     setNotice('');
   };
@@ -858,6 +863,10 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     if (hintLevel >= 2 && currentWord.text.length > 1)
       return copy(`开头是 ${currentWord.text[0]}，再听一遍。`, `It starts with ${currentWord.text[0]}. Listen again.`);
     if (hasUsedHint) return copy('看看下面的格子，每格放一个字母或空格。', 'Each bar stands for a letter or a space.');
+    if (!previous && music.beat && currentIndex === 0) {
+      return music.enabled ? copy('你来拼，我伴奏！', 'You spell, I’ll play!')
+        : copy('按自己的节奏，慢慢拼。', 'Spell at your own pace.');
+    }
     return previous ? copy('改好后，按 Enter 再试。', 'Press Enter when you’re ready.') : copy('听一听，拼一拼。', 'Listen and spell the word.');
   };
   // Success is rendered using the canonical spelling, without the learner's leading spaces.
@@ -870,10 +879,11 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
       length: correction.kind === 'swap' ? 2 : 1, tone: 'success' as const,
     } : { position, length: correction.length ?? 0, tone: 'retry' as const };
 
+  const cheer = resolved?.correct && streakCheer(streak, isZh);
   const typingFlowMetrics = getTypingFlowMetrics(liveCharsPerMinute);
   const typingFlowLedColors = [
-    '#ff3b30', '#ff453a', '#ff8c1a', '#ff9f0a', '#ffd60a',
-    '#ffe45c', '#d4ff3b', '#9ef01a', '#52ff78', '#2ee67c',
+    '#60a5fa', '#4fc3ff', '#00f0ff', '#50e4ef', '#77caff',
+    '#a498ff', '#c4a5ff', '#e7acff', '#ffce77', '#ffe45c',
   ];
 
   return (
@@ -1007,12 +1017,9 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                 </div>
 
 
-                {(resolved || previous || hasUsedHint || showChineseHint) && (
-                  <DailyCompanion className="test-question-companion" day={companionDay} size={136}
-                    pose={resolved?.correct || copyDone ? 'celebrate' : isRevealed || hasUsedHint ? 'read' : 'wait'}
-                    gesture={resolved?.correct || copyDone ? 'nod' : undefined}
-                    cue={`${currentWord.id}-${misses}-${hintLevel}-${!!resolved}-${copyDone}`} />
-                )}
+                <TypingCompanion music={music} onRefocus={focusInput}
+                  pose={wordComplete ? 'celebrate' : copying || hasUsedHint ? 'read' : wrong ? 'wait' : 'think'}
+                  cue={`${currentWord.id}-${misses}-${hintLevel}`} />
             </div>
 
             <div className="w-full max-w-4xl flex flex-col items-center"
@@ -1029,8 +1036,12 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
               <LargeWordInput
                 key={copying ? 'copy' : 'answer'}
                 inputRef={field} value={wordComplete ? currentWord.text : inputValue}
+                fieldCorner={<LetterSpark beat={music.beat} value={inputValue} />}
+                onInput={event => {
+                  if (!composing.current && music.play(event, isPlayingAudio)) typingEventsRef.current.push(Date.now());
+                }}
                 onChange={handleTypingChange} onEnter={copying ? checkCopy : checkAnswer}
-                onCompositionStart={() => { composing.current = true; }}
+                onCompositionStart={() => { composing.current = true; music.clear(); }}
                 onCompositionEnd={() => { composing.current = false; }}
                 ariaLabel={copying ? copy('照着拼一遍', 'Copy the word') : copy('输入单词', 'Type the word')}
                 ariaDescribedBy={copying ? 'classic-copy-model classic-feedback' : 'classic-feedback'}
@@ -1045,7 +1056,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                 className={`mt-2 text-center text-lg font-medium leading-7 ${unsaved || playbackError ? 'text-amber-200'
                   : resolved?.correct || copyDone ? 'text-electric-green' : copying && notice ? 'text-amber-200' : isRevealed ? 'text-blue-300'
                   : wrong || notice ? 'text-amber-200' : 'text-gray-300'}`}>
-                {feedbackText()}
+                {feedbackText()}{cheer && !playbackError && <span className="ml-2 text-amber-300">{cheer}</span>}
               </p>
               <div className="test-answer-actions flex items-center justify-center gap-6">
                 {unsaved ? (
@@ -1103,7 +1114,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                         {hintLevel === 0 ? copy('看线索', 'Get a clue') : hintLevel === 1 ? copy('再给一个线索', 'Another clue') : copy('线索已打开', 'Clues shown')}
                       </button>
                       <button type="button" className="classic-action" disabled={audioFailed} data-ui-sound="off"
-                        onClick={() => resolveAnswer('shown')} aria-describedby="classic-reveal-note">
+                        onClick={() => { music.clear(); resolveAnswer('shown'); }} aria-describedby="classic-reveal-note">
                         <span><svg aria-hidden="true" width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg></span>
                         {copy('看答案', 'Show answer')}
                       </button>

@@ -48,7 +48,7 @@ import { fetchSavedDictionaryData, playWordAudio as playWordAudioService, type D
 import { DEFINITION_BACKFILL_INTERVAL_MS, DEFINITION_BACKFILL_RETRY_MS, isSupabaseRateLimited, withDefinitionBackfillPermit } from './services/definitionBackfillPacing';
 import { dictionaryBackfillFilters, missingDictionaryFields, needsDictionaryEnrichment } from './services/testPreparation';
 import { playDing, playBuzzer, playAchievementUnlock } from './utils/audioFeedback';
-import { playCompanionSound, playInteractionSound } from './utils/companionSound';
+import { playCompanionSound, playInteractionSound, stopTypingNote } from './utils/companionSound';
 import { cacheGeneratedImageForWord, getCachedImageDataUrl, getCachedImageWordIds } from './services/imageCache';
 import { AchievementsPanel } from './components/Achievements/AchievementsPanel';
 import { calculateAchievements, ACHIEVEMENTS, Achievement } from './services/achievementService';
@@ -69,6 +69,8 @@ import { getShanghaiDateString } from './utils/timezone';
 import { WORD_LEARNING_CONFIG } from './config/wordLearningConfig';
 import { useLanguage } from './contexts/LanguageContext';
 import { DailyCompanion } from './components/DailyCompanion';
+import { useTypingMusic } from './hooks/useTypingMusic';
+import { LetterSpark, TypingCompanion } from './components/TypingCompanion';
 import { GuidedWordEntry, HomeTour, type TourAction, type TourPreview } from './components/HomeTour';
 import { initialTour, savedTourBatch, type TourState } from './utils/homeWelcome';
 import { useLocalMonsterDay } from './hooks/useLocalMonsterDay';
@@ -4639,6 +4641,7 @@ const InputMode: React.FC<{
   const [targetSelectedMeaningKey, setTargetSelectedMeaningKey] = useState<string | null>(null);
   const repeatCount = 3;
   const [drillProgress, setDrillProgress] = useState<number>(0);
+  const music = useTypingMusic(currentWords.length + drillProgress);
   const [inputStatus, setInputStatus] = useState<'idle' | 'correct' | 'wrong'>('idle');
   const [pendingMeaningSelection, setPendingMeaningSelection] = useState<{
     text: string;
@@ -4836,6 +4839,7 @@ const InputMode: React.FC<{
 
   const playWordAudio = async (text: string, language = 'en', audioUrl?: string) => {
     if (playingAudio === text) return;
+    stopTypingNote();
     const request = ++audioRequest.current;
     setPlayingAudio(text);
     try {
@@ -4852,6 +4856,7 @@ const InputMode: React.FC<{
       return;
     }
 
+    music.clear();
     setErrorMsg(null);
     setServiceErrorWord(null);
     setCollocationWarning(null);
@@ -5280,10 +5285,14 @@ const InputMode: React.FC<{
           ariaDescribedBy={guided ? 'tour-coach' : undefined}
           manageFocus={!familySuggestion && !showUnsavedWarning && !pendingMeaningSelection}
           autoFocus={!saveFailed && !familySuggestion && !showUnsavedWarning && !pendingMeaningSelection}
-          fieldCorner={!pendingMeaningSelection && !previewId && !wordToDelete && !showUnsavedWarning && !saveFailed && (
-            <DailyCompanion day={companionDay} pose="think" size={168}
-              className="absolute left-0 top-0 z-10 -translate-x-1/4 -translate-y-[74%] drop-shadow-[0_4px_5px_#09091899]"
-              gesture={drillProgress > 0 ? 'nod' : undefined} cue={drillProgress} />
+          onInput={event => { music.play(event, !!playingAudio); }}
+          fieldCorner={!pendingMeaningSelection && !previewId && !wordToDelete && !showUnsavedWarning && !saveFailed && !familySuggestion && (
+            <>
+              <TypingCompanion music={music} pose={inputStatus === 'wrong' ? 'wait' : 'think'}
+                cue={drillProgress} nod={drillProgress > 0}
+                onRefocus={() => drillRef.current?.querySelector('input')?.focus({ preventScroll: true })} />
+              <LetterSpark beat={music.beat} value={inputValue} />
+            </>
           )}
           value={inputValue} 
           onChange={(v) => {
