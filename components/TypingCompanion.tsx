@@ -20,19 +20,19 @@ interface Props {
   music: Music;
   pose: CompanionPose;
   cue?: string | number;
-  nod?: boolean;
+  keepToggle?: boolean;
   onRefocus: () => void;
 }
 
-export function TypingCompanion({ music, pose, cue, nod, onRefocus }: Props) {
+export function TypingCompanion({ music, pose, cue, keepToggle, onRefocus }: Props) {
   const { isZh } = useLanguage();
-  const { beat, enabled, canPlay } = music;
+  const { beat, strikeId, enabled, canPlay } = music;
   const done = pose === 'celebrate';
   const label = isZh ? '打字琴音' : 'Typing sounds';
   return (
     <div className="typing-companion" data-done={done}>
-      <DailyCompanion size={136} pose={pose} gesture={done || beat || nod ? 'nod' : undefined}
-        cue={beat ? `beat-${beat.id}` : cue} />
+      <DailyCompanion size={136} pose={pose} gesture={done || strikeId ? 'nod' : undefined}
+        cue={strikeId ? `beat-${strikeId}` : cue} />
       <div className="typing-keys" aria-hidden="true">
         {[0, 1, 2, 3, 4].map(note => (
           <span key={note} data-note={note} data-lit={beat?.note === note}>
@@ -40,7 +40,7 @@ export function TypingCompanion({ music, pose, cue, nod, onRefocus }: Props) {
           </span>
         ))}
       </div>
-      {!done && (
+      {(!done || keepToggle) && (
         <button type="button" className="typing-sound" data-ui-sound="off" data-ui-hover="off"
           disabled={!canPlay} aria-label={label} aria-pressed={enabled}
           title={canPlay ? (isZh ? '开关打字琴音，单词照常朗读' : 'Toggle typing sounds. Word audio stays on.')

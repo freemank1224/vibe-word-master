@@ -48,7 +48,8 @@ import { fetchSavedDictionaryData, playWordAudio as playWordAudioService, type D
 import { DEFINITION_BACKFILL_INTERVAL_MS, DEFINITION_BACKFILL_RETRY_MS, isSupabaseRateLimited, withDefinitionBackfillPermit } from './services/definitionBackfillPacing';
 import { dictionaryBackfillFilters, missingDictionaryFields, needsDictionaryEnrichment } from './services/testPreparation';
 import { playDing, playBuzzer, playAchievementUnlock } from './utils/audioFeedback';
-import { playCompanionSound, playInteractionSound, stopTypingNote } from './utils/companionSound';
+import { playCompanionSound, playInteractionSound, stopSpellingSounds } from './utils/companionSound';
+import { entryDrillCorrection } from './utils/classicSpelling';
 import { cacheGeneratedImageForWord, getCachedImageDataUrl, getCachedImageWordIds } from './services/imageCache';
 import { AchievementsPanel } from './components/Achievements/AchievementsPanel';
 import { calculateAchievements, ACHIEVEMENTS, Achievement } from './services/achievementService';
@@ -4625,6 +4626,7 @@ const InputMode: React.FC<{
   // Feature 1: Drill Logic
   const [targetWord, setTargetWord] = useState<string | null>(null);
   const drillRef = useRef<HTMLDivElement>(null);
+  const drillField = useRef<HTMLInputElement>(null);
   React.useLayoutEffect(() => {
     // A family choice may have scrolled into view under the fixed header.
     // Reposition once when the target changes, never on each keystroke.
@@ -4643,6 +4645,9 @@ const InputMode: React.FC<{
   const [drillProgress, setDrillProgress] = useState<number>(0);
   const music = useTypingMusic(currentWords.length + drillProgress);
   const [inputStatus, setInputStatus] = useState<'idle' | 'correct' | 'wrong'>('idle');
+  const [drillMiss, setDrillMiss] = useState<{ value: string; fits: boolean }>();
+  const drillChange = targetWord && drillMiss && inputStatus !== 'idle'
+    ? entryDrillCorrection(targetWord, drillMiss.value, isZh) : undefined;
   const [pendingMeaningSelection, setPendingMeaningSelection] = useState<{
     text: string;
     initialDrafts: ManualMeaningDraft[];
@@ -4755,8 +4760,8 @@ const InputMode: React.FC<{
     setTargetSelectedMeaningKey(selectedMeaningKey);
     setDrillProgress(repetitions);
     setInputValue('');
-    setInputStatus('correct');
-    playDing();
+    setDrillMiss(undefined);
+    setInputStatus(repetitions > 0 ? 'correct' : 'idle');
     playWordAudio(drillText);
 
   };
@@ -4814,7 +4819,7 @@ const InputMode: React.FC<{
     setTargetSelectedMeaningKey(null);
     setDrillProgress(0);
     setInputValue('');
-    setTimeout(() => setInputStatus('idle'), 1000);
+    setInputStatus('idle');
     if (familyQueue) {
       const nextIndex = familyQueue.index + 1;
       if (nextIndex < familyQueue.forms.length) {
@@ -4839,7 +4844,7 @@ const InputMode: React.FC<{
 
   const playWordAudio = async (text: string, language = 'en', audioUrl?: string) => {
     if (playingAudio === text) return;
-    stopTypingNote();
+    stopSpellingSounds();
     const request = ++audioRequest.current;
     setPlayingAudio(text);
     try {
@@ -4849,6 +4854,10 @@ const InputMode: React.FC<{
     } finally {
       if (request === audioRequest.current) setPlayingAudio(null);
     }
+  };
+
+  const entryCue = (sound: 'peek' | 'happy') => {
+    if (!playingAudio) playCompanionSound(sound, companionDay);
   };
 
   const handleInputEnter = async () => {
@@ -4889,7 +4898,7 @@ const InputMode: React.FC<{
           setErrorMsg(draft
             ? { en: `"${trimmed}" is already in this session.`, zh: `“${trimmed}”已在当前学习批次中。` }
             : { en: `"${trimmed}" already exists in your collection.`, zh: `“${trimmed}”已在你的单词库中。` });
-          playBuzzer();
+          entryCue('peek');
           return;
         }
 
@@ -4897,19 +4906,19 @@ const InputMode: React.FC<{
 
         if (validation.serviceError) {
           setServiceErrorWord(trimmed);
-          playBuzzer();
+          entryCue('peek');
           return;
         }
 
         // Handle phrase length errors
         if (validation.error === 'TOO_MANY_WORDS' || validation.error === 'TOO_FEW_WORDS') {
-          playBuzzer();
+          entryCue('peek');
           setErrorMsg({ en: 'Please enter a phrase with 2–3 words.', zh: '请输入由 2–3 个单词组成的短语。' });
           return;
         }
 
         if (!validation.isValid) {
-          playBuzzer();
+          entryCue('peek');
           // Show highlighted phrase if available
           const displayText = validation.highlightedPhrase || validation.suggestion || 'something else';
           setErrorMsg({ en: `Did you mean "${displayText}"?`, zh: `你想输入的是“${displayText}”吗？` });
@@ -4936,7 +4945,7 @@ const InputMode: React.FC<{
                 suggestion: validation.suggestion
               });
               setPendingPhrase(trimmed);
-              playBuzzer();
+              entryCue('peek');
               return;
             }
           } catch (error) {
@@ -4956,26 +4965,28 @@ const InputMode: React.FC<{
     }
 
     // --- PHASE 2: Drill Repetition ---
-    if (targetWord) {
-        if (collapseWhitespace(trimmed).toLowerCase() === collapseWhitespace(targetWord).toLowerCase()) {
-            // Correct
-            const newProgress = drillProgress + 1;
-            setDrillProgress(newProgress);
-            setInputValue('');
-            setInputStatus('correct');
-            if (newProgress >= repeatCount) {
-              finishAddingWord(targetWord);
-            } else {
-              playDing();
-            }
-        } else {
-            // Wrong
-            setInputStatus('wrong');
-            playBuzzer();
-            setInputValue(''); // Clear to force retype
-            setErrorMsg({ en: `Type "${targetWord}" again!`, zh: `请再次输入“${targetWord}”！` });
-        }
+    if (trimmed.toLowerCase() === collapseWhitespace(targetWord).toLowerCase()) {
+      const newProgress = drillProgress + 1;
+      setDrillProgress(newProgress);
+      setInputValue('');
+      setInputStatus('correct');
+      if (newProgress >= repeatCount) finishAddingWord(targetWord);
+      else entryCue('happy');
+      return;
     }
+
+    // Keep the learner's spelling and place the caret at the actual edit.
+    // Multiple differences have no single reliable location.
+    const change = entryDrillCorrection(targetWord, inputValue, isZh);
+    setInputStatus('wrong');
+    const field = drillField.current;
+    setDrillMiss({ value: inputValue, fits: !!field && field.scrollWidth <= field.clientWidth });
+    if (field) {
+      field.focus({ preventScroll: true });
+      if (change.position == null) field.select();
+      else field.setSelectionRange(change.position, change.position + (change.length ?? 0));
+    }
+    if (inputValue !== drillMiss?.value) entryCue('peek');
   };
 
   const finishAddingWord = (text: string) => {
@@ -4991,7 +5002,8 @@ const InputMode: React.FC<{
     setTargetSelectedMeaningKey(null);
     setDrillProgress(0);
     setInputValue('');
-    setTimeout(() => setInputStatus('idle'), 1000);
+    setDrillMiss(undefined);
+    setInputStatus('idle');
   };
 
   const handleManualAdd = () => {
@@ -5023,6 +5035,8 @@ const InputMode: React.FC<{
   }, [plannedFamily]);
 
   const stopFamilyDrill = () => {
+    music.clear();
+    setDrillMiss(undefined);
     setPendingMeaningSelection(null);
     setFamilyQueue(null);
     setTargetWord(null);
@@ -5282,21 +5296,26 @@ const InputMode: React.FC<{
 
         <LargeWordInput
           fillWidth
-          ariaDescribedBy={guided ? 'tour-coach' : undefined}
+          inputRef={drillField}
+          ariaDescribedBy={[guided && 'tour-coach', targetWord && 'drill-feedback'].filter(Boolean).join(' ') || undefined}
+          ariaInvalid={inputStatus === 'wrong'}
+          spellingMark={inputStatus === 'wrong' && drillChange?.position != null && drillMiss?.fits
+            ? { position: drillChange.position, length: drillChange.length ?? 0, tone: 'retry' } : undefined}
           manageFocus={!familySuggestion && !showUnsavedWarning && !pendingMeaningSelection}
           autoFocus={!saveFailed && !familySuggestion && !showUnsavedWarning && !pendingMeaningSelection}
           onInput={event => { music.play(event, !!playingAudio); }}
+          onCompositionStart={music.clear}
           fieldCorner={!pendingMeaningSelection && !previewId && !wordToDelete && !showUnsavedWarning && !saveFailed && !familySuggestion && (
             <>
-              <TypingCompanion music={music} pose={inputStatus === 'wrong' ? 'wait' : 'think'}
-                cue={drillProgress} nod={drillProgress > 0}
-                onRefocus={() => drillRef.current?.querySelector('input')?.focus({ preventScroll: true })} />
+              <TypingCompanion music={music} keepToggle pose={inputStatus === 'wrong' ? 'wait' : inputStatus === 'correct' ? 'celebrate' : 'think'}
+                cue={drillProgress} onRefocus={() => drillField.current?.focus({ preventScroll: true })} />
               <LetterSpark beat={music.beat} value={inputValue} />
             </>
           )}
           value={inputValue} 
           onChange={(v) => {
             setInputValue(v);
+            if (inputStatus === 'correct') setDrillMiss(undefined);
             if (errorMsg) setErrorMsg(null);
             if (serviceErrorWord) setServiceErrorWord(null);
             if (collocationWarning) { setCollocationWarning(null); setPendingPhrase(null); }
@@ -5306,7 +5325,7 @@ const InputMode: React.FC<{
           placeholder={targetWord ? tr(`TYPE "${targetWord}"`, `输入“${targetWord}”`) : tr('TYPE WORD…', '输入单词…')}
           maxWidth="100%"
           disabled={isProcessing || !!pendingMeaningSelection || !!familySuggestion}
-          status={inputStatus}
+          status={inputStatus === 'wrong' ? 'idle' : inputStatus}
           hintOverlay={targetWord ? undefined : undefined} 
           showProcessingOverlay={isProcessing}
           processingLabel={validationStageLabel[validationStage]}
@@ -5321,13 +5340,20 @@ const InputMode: React.FC<{
                      <p className="font-mono text-[10px] uppercase text-text-dark mb-1"><HoverTranslationText text="Target" translation="目标单词" /></p>
                      <p className="break-words font-serif text-xl text-white">{targetWord}</p>
                      {familyQueue && <p className="mt-1 text-sm text-amber-200">{rolesOf(familyQueue.family, targetWord, isZh)}</p>}
-                     <div className="mt-3 border-t border-electric-blue/10 pt-3">
-                       <p className="text-sm text-white leading-relaxed break-words">{tr('Add a Chinese meaning after the repetitions.', '完成重复输入后填写中文释义。')}</p>
+                     <div id="drill-feedback" role="status" aria-atomic="true" className="mt-3 border-t border-electric-blue/10 pt-3">
+                       <p className="text-sm text-white leading-relaxed break-words">
+                         {inputStatus === 'wrong' ? drillChange?.clue
+                           : inputStatus === 'correct' && drillChange ? drillChange.success
+                           : drillProgress === repeatCount - 1 ? tr('One more, then add the meaning!', '再拼对一次，就能填释义啦！')
+                           : tr('Add a Chinese meaning after the repetitions.', '完成重复输入后填写中文释义。')}
+                       </p>
+                       <p className="text-[10px] text-electric-blue mt-2">
+                         {tr(`Spelled correctly ${drillProgress} / ${repeatCount}`, `已拼对 ${drillProgress} / ${repeatCount} 次`)}
+                       </p>
                      </div>
                        {familyQueue && <button className="text-slate-300 text-xs hover:text-white underline underline-offset-4 mt-2" type="button" onClick={stopFamilyDrill}>
                          {tr('End this group', '结束本组练习')}
                        </button>}
-                       <p className="text-[10px] text-electric-blue mt-2"><HoverTranslationText text={`Type correctly ${repeatCount} times to add.`} translation={`连续正确输入 ${repeatCount} 次后即可添加。`} /></p>
                  </div>
             </div>
         )}

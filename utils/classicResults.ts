@@ -29,6 +29,12 @@ export function isEligibleClassicAnswer(answer: ClassicAnswerOutcome) {
   return answer.correct && !answer.wasRevealed && answer.submitted !== false;
 }
 
+/** A reveal freezes time before the copy, so that duration cannot measure typing speed. */
+export function classicSpeedLabel(item: ClassicResultItem, isZh: boolean): string {
+  if (!isEligibleClassicAnswer(item)) return isZh ? '不计速度' : 'No WPM';
+  return Math.round(item.averageCharsPerMinute / 5) + (isZh ? ' 词/分钟' : ' WPM');
+}
+
 export function classicCategory(item: ClassicResultItem): ClassicCategory {
   if (!isEligibleClassicAnswer(item)) return 'shown';
   if (item.hasUsedHint || item.usedDefinition) return 'guided';
@@ -39,8 +45,12 @@ export function classicCategory(item: ClassicResultItem): ClassicCategory {
 export function summarizeClassic(items: readonly ClassicResultItem[]) {
   const counts = { first: 0, corrected: 0, guided: 0, shown: 0 };
   let attempted = 0, due = 0, reviewed = 0;
+  let streak = 0, bestStreak = 0;
   for (const item of items) {
-    counts[classicCategory(item)]++;
+    const category = classicCategory(item);
+    counts[category]++;
+    streak = category === 'shown' ? 0 : streak + 1;
+    bestStreak = Math.max(bestStreak, streak);
     if (item.submitted) attempted++;
     if (item.wasDue) {
       due++;
@@ -63,7 +73,7 @@ export function summarizeClassic(items: readonly ClassicResultItem[]) {
   const progress = items.find(item => !item.hadMistake && item.progressMessage)
     ?? items.find(item => item.progressMessage);
   return {
-    counts, attempted, due, reviewed, practice, progress: progress?.progressMessage,
+    counts, attempted, due, reviewed, bestStreak, practice, progress: progress?.progressMessage,
     correct: counts.first + counts.corrected + counts.guided,
   };
 }

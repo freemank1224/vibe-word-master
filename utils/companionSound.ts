@@ -41,12 +41,16 @@ function stopSound(channel: SoundChannel) {
   source.stop(now + 0.01);
 }
 
+function cancelSound(channel: SoundChannel) {
+  // An audio context may still be resuming even when there is no active source.
+  ++channel.requestId;
+  stopSound(channel);
+}
+
 function preferenceChanged() {
   if (!companionSoundEnabled()) {
-    for (const channel of [companion, controls, typing]) {
-      ++channel.requestId;
-      stopSound(channel);
-    }
+    stopSpellingSounds();
+    cancelSound(controls);
   }
   listeners.forEach(listener => listener());
 }
@@ -269,4 +273,10 @@ export function playTypingNote(key: number): void {
 
 export function stopTypingNote(): void {
   stopSound(typing);
+}
+
+/** Give pronunciation priority over the last keystroke and the monster's reply. */
+export function stopSpellingSounds(): void {
+  cancelSound(typing);
+  cancelSound(companion);
 }

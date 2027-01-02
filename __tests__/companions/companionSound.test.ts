@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  playCompanionSound, playInteractionSound, playTypingNote, stopTypingNote, unlockInteractionAudio,
+  playCompanionSound, playInteractionSound, playTypingNote, stopSpellingSounds, stopTypingNote, unlockInteractionAudio,
   setCompanionSoundEnabled, companionSoundEnabled, type CompanionSound,
 } from '../../utils/companionSound.ts';
 
@@ -12,7 +12,7 @@ test('companion cues produce bounded audio and respect mute, user activation and
   const storage = new Map<string, string>();
   let state = 'running';
   let unlock!: () => void;
-  const resumed = new Promise<void>(resolve => { unlock = resolve; });
+  let resumed = new Promise<void>(resolve => { unlock = resolve; });
 
   class Audio {
     get state() { return state; }
@@ -151,5 +151,32 @@ test('companion cues produce bounded audio and respect mute, user activation and
     playTypingNote(0);
     assert.equal(played.length, initialCount + 6);
     setCompanionSoundEnabled(true);
+  });
+
+  await t.test('replay and word changes cancel active and pending spelling cues while keeping control sounds', async () => {
+    playInteractionSound('press');
+    playCompanionSound('happy', 0);
+    playTypingNote(1);
+    const beforeReplay = stops;
+    stopSpellingSounds();
+    stopSpellingSounds();
+    assert.equal(stops, beforeReplay + 2, 'the note and voice stop once, the button stays active');
+
+    const beforeResume = played.length;
+    state = 'suspended';
+    resumed = new Promise<void>(resolve => { unlock = resolve; });
+    playCompanionSound('peek', 0);
+    playInteractionSound('select');
+    stopSpellingSounds();
+    state = 'running';
+    unlock();
+    await resumed;
+    assert.equal(played.length, beforeResume + 1, 'the late monster cue cannot overlap the next word');
+    assert.equal(played.at(-1), select, 'the pending control cue still plays');
+    assert.equal(stops, beforeReplay + 3, 'the select cue replaces the previous button sound');
+
+    playTypingNote(2);
+    playCompanionSound('happy', 0);
+    assert.equal(played.length, beforeResume + 3, 'the next word still has sound');
   });
 });

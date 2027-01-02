@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkClassicCopy, checkClassicPractice, classicAnswerFlags, summarizeClassic, type ClassicResultItem } from '../../utils/classicResults.ts';
+import { checkClassicCopy, checkClassicPractice, classicAnswerFlags, classicSpeedLabel, summarizeClassic, type ClassicResultItem } from '../../utils/classicResults.ts';
 
 function item(name: string, overrides: Partial<ClassicResultItem> = {}): ClassicResultItem {
   return {
@@ -32,6 +32,32 @@ test('a full set of due reviews counts even with no extra practice', () => {
   const stats = summarizeClassic(['one', 'two', 'three', 'four', 'five'].map(text => item(text)));
   assert.deepEqual([stats.correct, stats.attempted, stats.reviewed, stats.due], [5, 5, 5, 5]);
   assert.equal(stats.practice.length, 0);
+  assert.equal(stats.bestStreak, 5);
+});
+
+test('best streak includes corrections and clues and keeps the longest run across reveals', () => {
+  const stats = summarizeClassic([
+    item('one'), item('two', classicAnswerFlags('shown')),
+    item('three', { hadMistake: true }), item('four', { hasUsedHint: true }), item('five', { usedDefinition: true }),
+    item('six', classicAnswerFlags('copy', 'sicks')), item('seven'), item('eight'),
+  ]);
+  assert.equal(stats.bestStreak, 3);
+  assert.equal(stats.correct, 6);
+  assert.equal(summarizeClassic([]).bestStreak, 0);
+});
+
+test('only eligible test spellings contribute to streaks and display a speed', () => {
+  const eligible = item('book', { hadMistake: true, hasUsedHint: true, averageCharsPerMinute: 63 });
+  assert.equal(classicSpeedLabel(eligible, true), '13 词/分钟');
+  assert.equal(classicSpeedLabel(eligible, false), '13 WPM');
+  for (const flags of [classicAnswerFlags('shown'), classicAnswerFlags('copy', 'flufy'),
+    { wasRevealed: true }, { submitted: false }, { correct: false }]) {
+    const excluded = Object.freeze(item('fluffy', { ...flags, timeSpentMs: 200, averageCharsPerMinute: 1800 }));
+    assert.equal(classicSpeedLabel(excluded, true), '不计速度');
+    assert.equal(classicSpeedLabel(excluded, false), 'No WPM');
+    assert.equal(summarizeClassic([excluded]).bestStreak, 0);
+    assert.equal(summarizeClassic([eligible, excluded, item('cat')]).bestStreak, 1);
+  }
 });
 
 test('manual and automatic reveals both require copying, even before the first attempt', () => {

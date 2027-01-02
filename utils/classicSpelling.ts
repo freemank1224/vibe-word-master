@@ -41,6 +41,20 @@ interface SpellingFeedback {
   length?: number;
 }
 
+/** Word entry already shows the target. Keep its stricter spelling check separate
+ * from dictation, which also accepts compatibility characters such as Ａ. */
+export function entryDrillCorrection(target: string, input: string, isZh: boolean) {
+  const change = spellingFeedback(target, input, isZh);
+  if (change.kind === 'correct') {
+    return { ...change, clue: isZh ? '切到半角英文，再拼一遍。' : 'Use standard English letters and try again.',
+      success: isZh ? '这次拼对啦！' : 'You got it!' };
+  }
+  if (change.position === undefined) {
+    return { ...change, clue: isZh ? '对照上面的单词，从头慢慢拼。' : 'Check the word above and try again.' };
+  }
+  return change;
+}
+
 // setSelectionRange uses UTF-16 offsets in the original field, including any extra spaces.
 function selection(input: string, start: number, length: number) {
   let offset = input.length - input.trimStart().length;

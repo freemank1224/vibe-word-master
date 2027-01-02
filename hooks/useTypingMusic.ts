@@ -1,24 +1,38 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type InputEvent } from 'react';
-import { companionSoundEnabled, playTypingNote, stopTypingNote, subscribeCompanionSound } from '../utils/companionSound';
+import { companionSoundEnabled, playTypingNote, stopSpellingSounds, stopTypingNote, subscribeCompanionSound } from '../utils/companionSound';
 import { setTypingNotesEnabled, typingBeat, typingNotesEnabled } from '../utils/typingMusic';
 
-type Beat = NonNullable<ReturnType<typeof typingBeat>> & { id: number; showSpark: boolean };
+type Beat = NonNullable<ReturnType<typeof typingBeat>> & { id: number; showSpark: boolean; active: boolean };
 
 export function useTypingMusic(turn: number) {
-  const [beat, setBeat] = useState<Beat>();
+  const [strike, setStrike] = useState<Beat>();
   const sequence = useRef(0);
   const canPlay = useSyncExternalStore(subscribeCompanionSound, companionSoundEnabled, companionSoundEnabled);
   const [notesOn, setNotesOn] = useState(typingNotesEnabled);
   const enabled = canPlay && notesOn;
 
   useEffect(() => {
-    const silence = () => { if (document.hidden) stopTypingNote(); };
+    const silence = () => {
+      if (!document.hidden) return;
+      setStrike(undefined);
+      stopSpellingSounds();
+    };
     document.addEventListener('visibilitychange', silence);
     return () => {
       document.removeEventListener('visibilitychange', silence);
       stopTypingNote();
     };
   }, []);
+
+  // Release the key with its floating note. Keep the cue stable so the monster
+  // doesn't nod a second time when the animation ends.
+  useEffect(() => {
+    if (!strike?.active) return;
+    const timer = window.setTimeout(() => {
+      setStrike(current => current === strike ? { ...strike, active: false } : current);
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [strike]);
 
   function toggle() {
     if (enabled) stopTypingNote();
@@ -31,15 +45,15 @@ export function useTypingMusic(turn: number) {
     const edit = typingBeat(event.nativeEvent, field.selectionStart, turn);
     // A centred sparkle cannot track a horizontally scrolling input. Leave the
     // original font metrics and scrolling alone and keep the piano responding.
-    setBeat(edit && { ...edit, id: ++sequence.current, showSpark: field.scrollWidth <= field.clientWidth });
+    setStrike(edit && { ...edit, active: true, id: ++sequence.current, showSpark: field.scrollWidth <= field.clientWidth });
     if (edit && enabled && !reading) playTypingNote(edit.note);
     return !!edit;
   }
 
   function clear() {
-    setBeat(undefined);
+    setStrike(undefined);
     stopTypingNote();
   }
 
-  return { beat, play, clear, enabled, canPlay, toggle };
+  return { beat: strike?.active ? strike : undefined, strikeId: strike?.id, play, clear, enabled, canPlay, toggle };
 }

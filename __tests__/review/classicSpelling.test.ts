@@ -1,6 +1,30 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isHomophonePair, meaningWithoutAnswer, needsMeaningContext, normalizeSpelling, spellingFeedback } from '../../utils/classicSpelling.ts';
+import { entryDrillCorrection, isHomophonePair, meaningWithoutAnswer, needsMeaningContext, normalizeSpelling, spellingFeedback } from '../../utils/classicSpelling.ts';
+
+test('entry drills keep a precise edit and praise the same repair, even in a phrase', () => {
+  const doubled = entryDrillCorrection('hello', 'helo', true);
+  assert.deepEqual([doubled.position, doubled.length], [3, 0]);
+  assert.equal(doubled.clue, '连着写两个 l。');
+  assert.equal(doubled.success, '两个 l 都写对了！');
+  const swap = entryDrillCorrection('ice cream', '  ice   craem  ', false);
+  assert.deepEqual([swap.position, swap.length], [10, 2]);
+  assert.match(swap.clue, /e before a/);
+  assert.match(swap.success, /order/);
+});
+
+test('entry does not congratulate a rejected full-width spelling or invent an error location', () => {
+  for (const isZh of [false, true]) {
+    const width = entryDrillCorrection('puff', 'ＰＵＦＦ', isZh);
+    assert.match(width.clue, isZh ? /半角/ : /English/);
+    assert.equal(width.position, undefined);
+    for (const text of ['cat', '太阳', 'pffz']) {
+      const change = entryDrillCorrection('puff', text, isZh);
+      assert.equal(change.position, undefined);
+      assert.match(change.clue, isZh ? /对照/ : /above/);
+    }
+  }
+});
 
 test('a manually saved meaning must not reveal the spelling during a question or extra practice', () => {
   assert.equal(meaningWithoutAnswer('阳光（ＳＵＮ）', 'Sun'), '阳光(…)');

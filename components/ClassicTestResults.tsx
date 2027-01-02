@@ -3,7 +3,7 @@ import type { CompletedTestSummary, WordEntry } from '../types';
 import { WORD_LEARNING_CONFIG } from '../config/wordLearningConfig';
 import { dictationProgress } from '../utils/dailyPoints';
 import { useLanguage } from '../contexts/LanguageContext';
-import { classicCategory, checkClassicPractice, summarizeClassic, type ClassicResultItem } from '../utils/classicResults';
+import { classicCategory, classicSpeedLabel, checkClassicPractice, summarizeClassic, type ClassicResultItem } from '../utils/classicResults';
 import { meaningWithoutAnswer, spellingFeedback } from '../utils/classicSpelling';
 import { chineseWordMeaning } from '../utils/wordMeaningLocale';
 import { Confetti } from './Confetti';
@@ -82,7 +82,7 @@ function ResultsDetails({ items, summary, repaired, correct }: Pick<Props, 'item
               front={<>
                 <span>{label[isZh ? 1 : 2]}{repaired.some(entry => entry.id === word.id) && (isZh ? ' · 刚刚改对' : ' · Got it in practice')}</span>
                 <strong title={word.text}>{word.text}</strong>
-                <small>{item.score.toFixed(1)} {isZh ? '分' : 'pts'} · {duration(item.timeSpentMs)} · {Math.round(item.averageCharsPerMinute / 5)} {isZh ? '词/分钟' : 'WPM'}</small>
+                <small>{item.score.toFixed(1)} {isZh ? '分' : 'pts'} · {duration(item.timeSpentMs)} · {classicSpeedLabel(item, isZh)}</small>
               </>} />;
           })}
         </div>
@@ -109,6 +109,7 @@ function PracticeCard({ word, number, total, onCorrect, onNext, onFinish, onRepl
   const reading = useRef(true);
   const [value, setValue] = useState('');
   const [firstMiss, setFirstMiss] = useState('');
+  const [copyMiss, setCopyMiss] = useState('');
   const [status, setStatus] = useState<ReturnType<typeof checkClassicPractice> | 'shortcut'>();
   const [revealed, setRevealed] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -179,7 +180,10 @@ function PracticeCard({ word, number, total, onCorrect, onNext, onFinish, onRepl
       const field = input.current;
       field?.focus();
       if (result === 'retry' || result === 'unchanged') {
-        if (result === 'retry' && !copying) setFirstMiss(value);
+        if (result === 'retry') {
+          if (copying) setCopyMiss(value);
+          else setFirstMiss(value);
+        }
         const { position, length } = spellingFeedback(word.text, value, isZh);
         if (position !== undefined) field?.setSelectionRange(position, position + (length ?? 1));
       }
@@ -195,11 +199,12 @@ function PracticeCard({ word, number, total, onCorrect, onNext, onFinish, onRepl
     retry: copying ? (feedback?.position == null
       ? (isZh ? '对照上面的单词，一个字母一个字母地看。' : 'Check each letter against the word above.')
       : feedback.clue) : feedback?.message,
-    correct: firstMiss
-      ? (isZh ? '跟着线索，你改对了！' : 'You used the clue and got it right!')
+    correct: status === 'correct' && firstMiss
+      ? spellingFeedback(word.text, firstMiss, isZh).success
       : (isZh ? '遮住答案，你也拼出来了！' : 'You spelled it with the answer hidden!'),
     shown: isZh ? '看着上面的单词拼一遍，按 Enter 检查。' : 'Copy the word above, then press Enter to check.',
-    copied: isZh ? '写对啦！再读一遍吧。' : 'You spelled it! Say it once more.',
+    copied: status === 'copied' && copyMiss ? spellingFeedback(word.text, copyMiss, isZh).success
+      : (isZh ? '照着拼对啦！再读一遍吧。' : 'You copied it correctly! Say it once more.'),
     shortcut: isZh ? '自己敲一遍，更容易记住哦。' : 'Type the word yourself to help remember it.',
   };
   const hint = status ? message[status] : copying ? message.shown : firstMiss ? (isZh ? '改好后，按 Enter 检查。' : 'Press Enter to check your changes.')
@@ -327,7 +332,8 @@ export function ClassicTestResults({ items, todayCount, summary, saveState, prac
       ) : (
         <section className="ctr-results" aria-labelledby="ctr-headline">
           <div className="ctr-strip">
-            <span>{isZh ? '本轮收获' : 'Your results'}　{isZh ? `${items.length} 个词` : `${items.length} ${items.length === 1 ? 'word' : 'words'}`}</span>
+            <span>{isZh ? '本轮收获' : 'Your results'}　{isZh ? `${items.length} 个词` : `${items.length} ${items.length === 1 ? 'word' : 'words'}`}
+              {stats.bestStreak >= 3 && (isZh ? ` · 最高连对 ${stats.bestStreak} 个` : ` · Best streak: ${stats.bestStreak}`)}</span>
             {!failed && <span role="status">{saveState === 'saved'
               ? (isZh ? '原测已保存到本机' : 'Test saved on this device')
               : (isZh ? '正在保存原测…' : 'Saving your test…')}</span>}

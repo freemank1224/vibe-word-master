@@ -19,9 +19,9 @@ import { forEachWithConcurrency, latestTestWordMeaning, preloadHintImage, random
 import { WORD_LEARNING_CONFIG } from '../config/wordLearningConfig';
 import { dictationRankRule } from '../utils/dailyPoints';
 import type { LearningResult } from '../services/learningRecordStore';
-import { playCompanionSound, stopTypingNote } from '../utils/companionSound';
+import { playCompanionSound, stopSpellingSounds } from '../utils/companionSound';
 import { assessClassicInput, buildClassicSummary, classicLearningResult } from '../services/classicTest';
-import { checkClassicCopy, classicAnswerFlags } from '../utils/classicResults';
+import { checkClassicCopy, classicAnswerFlags, classicSpeedLabel } from '../utils/classicResults';
 import { meaningWithoutAnswer, needsMeaningContext, normalizeSpelling, spellingFeedback } from '../utils/classicSpelling';
 import { previousClassicProgress, rememberClassicProgress } from '../utils/classicProgress';
 import { ClassicTestResults, type ClassicResultItem } from './ClassicTestResults';
@@ -139,7 +139,7 @@ const HistoryCard = React.memo(function HistoryCard({ result, word }: { result: 
                     <div className="flex flex-col min-w-0">
                         <span className="font-bold text-sm tracking-wide text-white truncate">{word.text}</span>
                         <span className="text-[10px] font-mono opacity-80">
-                            {result.score.toFixed(1)} <HoverTranslationText text="pts ·" translation="分 ·" /> {formatDurationCompact(result.timeSpentMs)} · {Math.round(result.averageCharsPerMinute / 5) || 0} <HoverTranslationText text="WPM" translation="词/分钟" />
+                            {result.score.toFixed(1)} <HoverTranslationText text="pts ·" translation="分 ·" /> {formatDurationCompact(result.timeSpentMs)} · <HoverTranslationText text={classicSpeedLabel(result, false)} translation={classicSpeedLabel(result, true)} />
                         </span>
                     </div>
                 </div>
@@ -194,6 +194,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   const [usedDefinition, setUsedDefinition] = useState(false);
   const [misses, setMisses] = useState(0);
   const [copyDone, setCopyDone] = useState(false);
+  const [copyMiss, setCopyMiss] = useState('');
   const [hintMisses, setHintMisses] = useState(0);
   const composing = useRef(false);
   const [manualContinue, setManualContinue] = useState(false);
@@ -347,7 +348,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
   }, [queueSignature, retryFailedAudio]);
 
   const stopAudio = useCallback(() => {
-    stopTypingNote();
+    stopSpellingSounds();
     playbackSequence.current++;
     void stopPronunciationAudio();
     window.speechSynthesis?.cancel();
@@ -426,6 +427,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     setUsedDefinition(false);
     setMisses(0);
     setCopyDone(false);
+    setCopyMiss('');
     setHintMisses(0);
     setFreeTry(false);
     setManualContinue(false);
@@ -793,7 +795,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     if (outcome === 'ambiguous') { setFreeTry(true); return; }
     setMisses(misses + 1);
     if (hasUsedHint) setHintMisses(hintMisses + 1);
-    playCompanionSound('peek', companionDay);
+    if (!isPlayingAudio) playCompanionSound('peek', companionDay);
   };
 
   const checkCopy = () => {
@@ -806,6 +808,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     if (outcome === 'ime') return setNotice(copy('切到英文输入，再试一次。', 'Switch to English input and try again.'));
     if (outcome === 'retry') {
       const change = spellingFeedback(currentWord.text, inputValue, isZh);
+      setCopyMiss(inputValue);
       setCorrection(change);
       selectCorrection(change);
       setNotice(change.position == null
@@ -816,7 +819,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     setCopyDone(true);
     setNotice('');
     setCorrection(undefined);
-    playCompanionSound('happy', companionDay);
+    if (!isPlayingAudio) playCompanionSound('happy', companionDay);
     if (summary) void saveRound(summary);
   };
 
@@ -844,7 +847,8 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     if (audioFailed) return copy('没播出来，点一下重试录音。', 'Audio failed. Try playing it again.');
     if (playbackError === 'replay') return copy('重听没播出来，可以再点一次。', 'Replay failed. You can listen again.');
     if (copying) return notice || copy('看着上面的单词拼一遍，按 Enter 检查。', 'Copy the word above, then press Enter to check.');
-    if (copyDone) return copy('写对啦！再读一遍吧。', 'You spelled it! Say it once more.');
+    if (copyDone) return copyMiss ? spellingFeedback(currentWord.text, copyMiss, isZh).success
+      : copy('照着拼对啦！再读一遍吧。', 'You copied it correctly! Say it once more.');
     if (resolved) {
       if (hasUsedHint || usedDefinition) return copy('跟着提示，拼对了！', 'You got it with a hint!');
       return (resolved.hadMistake ? correction?.success : resolved.progressMessage) || copy('拼对了！', 'Correct!');
@@ -863,7 +867,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
     if (hintLevel >= 2 && currentWord.text.length > 1)
       return copy(`开头是 ${currentWord.text[0]}，再听一遍。`, `It starts with ${currentWord.text[0]}. Listen again.`);
     if (hasUsedHint) return copy('看看下面的格子，每格放一个字母或空格。', 'Each bar stands for a letter or a space.');
-    if (!previous && music.beat && currentIndex === 0) {
+    if (!previous && music.strikeId && currentIndex === 0) {
       return music.enabled ? copy('你来拼，我伴奏！', 'You spell, I’ll play!')
         : copy('按自己的节奏，慢慢拼。', 'Spell at your own pace.');
     }
@@ -932,9 +936,10 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                 })}
             </div>
             <div className="flex shrink-0 items-center gap-3 text-[11px] font-mono leading-none whitespace-nowrap">
-                <span className="text-emerald-300">{Math.round(liveCharsPerMinute / 5) || 0} <HoverTranslationText text="WPM" translation="词/分钟" /></span>
+                <span className="text-emerald-300">{isRevealed ? classicSpeedLabel(resolved, isZh)
+                  : <>{Math.round(liveCharsPerMinute / 5) || 0} <HoverTranslationText text="WPM" translation="词/分钟" /></>}</span>
                 <span className="text-gray-500">•</span>
-                <span className="text-white"><HoverTranslationText text="Word" translation="单词" /> {formatDurationCompact(currentWordElapsedMs)}</span>
+                <span className="text-white">{isRevealed ? copy('原测', 'Test') : <HoverTranslationText text="Word" translation="单词" />} {formatDurationCompact(currentWordElapsedMs)}</span>
             </div>
         </div>
         <div className="flex items-center gap-8">
@@ -1045,7 +1050,7 @@ const TestModeV2: React.FC<TestModeV2Props> = ({
                 onCompositionEnd={() => { composing.current = false; }}
                 ariaLabel={copying ? copy('照着拼一遍', 'Copy the word') : copy('输入单词', 'Type the word')}
                 ariaDescribedBy={copying ? 'classic-copy-model classic-feedback' : 'classic-feedback'}
-                ariaInvalid={copying && !!correction}
+                ariaInvalid={copying ? !!correction : !resolved && wrong}
                 fitLongWords fillWidth maxWidth="100%" manageFocus={false}
                 disabled={wordComplete || !!unsaved}
                 status={copyDone || (resolved?.correct && !mark) ? 'correct' : 'idle'}
